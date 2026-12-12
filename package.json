@@ -1272,6 +1272,7 @@
                     "enumDescriptions": [
                         "Shows inline execution results in REPL",
                         "Shows inline execution results as inline bubbles",
+                        "Shows inline execution results as inline bubbles and errors in REPL",
                         "Shows inline execution results in REPL and inline bubbles"
                     ]
                 },
