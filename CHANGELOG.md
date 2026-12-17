@@ -5,6 +5,9 @@ All notable changes to the Julia extension will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+### Added
+- The extension now runs in VS Code for the Web, such as vscode.dev, with no Julia installation. It starts Julia as WebAssembly in a Web Worker in the same browser tab, by default the public `julia-repl` release from the JuliaWASM mirror (`julia.wasm.distributionURL` selects another). The REPL, the execute commands for selections, cells and files, plots and the `executeInREPL` API work; the workspace is copied into Julia's file system so `include` and relative paths work, and a read-only `juliaguest:` file system shows Julia's files. The language server, debugger, profiler and package commands are not available in the browser ([#4286](https://github.com/julia-vscode/julia-vscode/pull/4286)).
+
 ### Changed
 - The extension no longer sends the Application Insights SDK's automatic heartbeat. The SDK sent a `HeartbeatState` metric every 15 minutes from every running copy of the extension; we never used it, and it made up nearly all of the telemetry data we were paying to store ([#4281](https://github.com/julia-vscode/julia-vscode/pull/4281)).
 

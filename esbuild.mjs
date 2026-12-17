@@ -1,4 +1,5 @@
 import esbuild from 'esbuild'
+import { fileURLToPath } from 'node:url'
 
 const production = process.argv.includes('--production')
 const watch = process.argv.includes('--watch')
@@ -24,7 +25,33 @@ const esbuildProblemMatcherPlugin = {
     },
 }
 
+const webOptions = {
+    bundle: true,
+    minify: production,
+    sourcemap: true,
+    sourcesContent: false,
+    platform: 'browser',
+    target: 'es2022',
+    logLevel: 'warning',
+    plugins: [esbuildProblemMatcherPlugin],
+}
+
 async function main() {
+    const web = await esbuild.context({
+        ...webOptions,
+        entryPoints: ['src/web/extension.ts'],
+        format: 'cjs',
+        outfile: './dist/web/extension.js',
+        external: ['vscode'],
+        define: { 'import.meta.url': '"https://juliaw.invalid/src/index.mjs"' },
+        loader: { '.jl': 'text' },
+    })
+    const juliawWorker = await esbuild.context({
+        ...webOptions,
+        entryPoints: [fileURLToPath(import.meta.resolve('@julialang/juliaw/worker'))],
+        format: 'iife',
+        outfile: './dist/web/juliaw-worker.js',
+    })
     const ctx = await esbuild.context({
         entryPoints: ['src/extension.ts'],
         bundle: true,
@@ -43,11 +70,13 @@ async function main() {
         logLevel: 'warning',
         plugins: [esbuildProblemMatcherPlugin],
     })
-    if (watch) {
-        await ctx.watch()
-    } else {
-        await ctx.rebuild()
-        await ctx.dispose()
+    for (const c of [ctx, web, juliawWorker]) {
+        if (watch) {
+            await c.watch()
+        } else {
+            await c.rebuild()
+            await c.dispose()
+        }
     }
 }
 

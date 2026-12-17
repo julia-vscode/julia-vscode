@@ -9,6 +9,7 @@ node_modules/**
 tsconfig.json
 scripts/languageserver/julia_pkgdir/**
 scripts/testenvironments
+libs/juliawasm/**
 CONTRIBUTING.md
 *.vsix
 azure-pipelines.yml
