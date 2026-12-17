@@ -14,5 +14,5 @@
         "skipLibCheck": true,
         "types": ["node", "mocha"]
     },
-    "exclude": ["node_modules", ".vscode-test", "libs"]
+    "exclude": ["node_modules", ".vscode-test", "libs", "src/web"]
 }

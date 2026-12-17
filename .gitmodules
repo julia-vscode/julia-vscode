@@ -145,3 +145,6 @@
 [submodule "scripts/packages/Runic"]
 	path = scripts/packages/Runic
 	url = https://github.com/fredrikekre/Runic.jl
+[submodule "libs/juliawasm"]
+	path = libs/juliawasm
+	url = https://github.com/JuliaWASM/ts

@@ -39,6 +39,7 @@
         "workspaceContains:Project.toml"
     ],
     "main": "./dist/extension",
+    "browser": "./dist/web/extension.js",
     "contributes": {
         "icons": {
             "julia-logo": {
@@ -1248,6 +1249,27 @@
                     ],
                     "scope": "window"
                 },
+                "julia.wasm.distributionURL": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "window",
+                    "markdownDescription": "Browser build only: a directory serving a Julia WebAssembly distribution (`distribution.json` and its files). Empty uses the public `julia-repl` release from the JuliaWASM mirror."
+                },
+                "julia.wasm.guestWorkspaceRoot": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "window",
+                    "markdownDescription": "Browser build only: where the first workspace folder is copied inside the WebAssembly Julia. Empty means `/home/julia/<folder name>`."
+                },
+                "julia.wasm.guestFiles": {
+                    "type": "object",
+                    "default": {},
+                    "additionalProperties": {
+                        "type": "string"
+                    },
+                    "scope": "window",
+                    "markdownDescription": "Browser build only: extra files to place in the WebAssembly Julia at start, as `{\"/absolute/guest/path\": \"path/relative/to/the/first/workspace/folder\"}`."
+                },
                 "julia.cellDelimiters": {
                     "type": "array",
                     "default": [
@@ -1759,7 +1781,7 @@
     },
     "scripts": {
         "vscode:prepublish": "npm run package",
-        "check-types": "tsc --noEmit",
+        "check-types": "tsc --noEmit && tsc --noEmit -p src/web",
         "compile": "npm run check-types && node esbuild.mjs",
         "compile-tests": "tsc -p . --outDir out",
         "watch": "npm-run-all -p watch:*",
@@ -1811,6 +1833,7 @@
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",
+        "@julialang/juliaw": "file:libs/juliawasm/packages/juliaw",
         "@types/lodash.isequal": "^4.5.8",
         "@types/markdown-it": "^14.1.1",
         "@types/mocha": "^10.0.10",
