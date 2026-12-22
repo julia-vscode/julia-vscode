@@ -2,6 +2,7 @@ import * as semver from 'semver'
 import * as vscode from 'vscode'
 import { NotebookNode, WorkspaceFeature } from '../interactive/workspace'
 import { JuliaExecutable, ExecutableFeature, JuliaNotFoundError } from '../executables'
+import { handleNewCrashReportFromException } from '../telemetry'
 import { onEvent, registerCommand } from '../utils'
 import { JuliaKernel } from './notebookKernel'
 import { isDeepStrictEqual } from 'node:util'
@@ -57,6 +58,12 @@ export class JuliaNotebookFeature {
         )
         onEvent(vscode.window.onDidChangeActiveNotebookEditor, this.init.bind(this), this, this.disposables)
         onEvent(vscode.window.onDidChangeVisibleNotebookEditors, this.init.bind(this), this, this.disposables)
+
+        // A notebook that is open before this extension activates, such as one restored with
+        // the window, fires none of the events above until the user switches editors.
+        if (vscode.workspace.notebookDocuments.length > 0) {
+            this.init().catch((err) => handleNewCrashReportFromException(err, 'Extension'))
+        }
 
         context.subscriptions.push(
             registerCommand(
