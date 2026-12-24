@@ -3,6 +3,8 @@ JSONRPC.@dict_readable struct NotebookRunCellArguments <: JSONRPC.Outbound
     line::Int
     column::Int
     code::String
+    executionOrder::Int
+    useProgressFrontend::Bool
 end
 
 const notebook_runcell_request_type = JSONRPC.RequestType("notebook/runcell", NotebookRunCellArguments, NamedTuple{(:success, :error),Tuple{Bool,NamedTuple{(:message, :name, :stack),Tuple{String,String,String}}}})
@@ -15,7 +17,7 @@ function notebook_runcell_request(conn, params::NotebookRunCellArguments, token)
 
         args = VERSION >= v"1.5" ? (REPL.softscope, Main, code, params.filename) : (Main, code, params.filename)
 
-        result = try
+        function run_cell()
             if isready(DEBUG_SESSION[])
                 debug_session = fetch(DEBUG_SESSION[])
 
@@ -23,11 +25,40 @@ function notebook_runcell_request(conn, params::NotebookRunCellArguments, token)
             else
                 Base.invokelatest(include_string, args...)
             end
+        end
+
+        result = try
+            # The RPC reader can interrupt a yielding cell directly, even when other
+            # tasks are also waiting for I/O. Stop targeting this task before dispatch
+            # returns to the kernel loop and reuses it for another cell.
+            cell_task = current_task()
+            active = Ref(true)
+            registration = CancellationTokens.register(token) do
+                current_task() === cell_task && throw(InterruptException())
+                # The reader must be free to receive the reply. If the extension
+                # already sent SIGINT, leave the cell's cleanup code alone.
+                @async begin
+                    claimed = JSONRPC.send_request(conn, "notebook/claimInterrupt", (executionOrder=params.executionOrder,))
+                    if claimed && active[]
+                        schedule(cell_task, InterruptException(); error=true)
+                    end
+                end
+            end
+            try
+                if params.useProgressFrontend
+                    Logging.with_logger(run_cell, VSCodeLogger(nothing, params.executionOrder))
+                else
+                    run_cell()
+                end
+            finally
+                active[] = false
+                close(registration)
+            end
         catch err
             bt = crop_backtrace(catch_backtrace())
 
-            if err isa LoadError
-                inner_err = err.error
+            if err isa LoadError || err isa InterruptException
+                inner_err = err isa LoadError ? err.error : err
                 error_type = string(typeof(inner_err))
 
                 try

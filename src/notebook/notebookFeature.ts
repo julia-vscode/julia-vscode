@@ -59,6 +59,9 @@ export class JuliaNotebookFeature {
         onEvent(vscode.window.onDidChangeVisibleNotebookEditors, this.init.bind(this), this, this.disposables)
 
         context.subscriptions.push(
+            registerCommand('language-julia.showNotebookProgress', () =>
+                this.kernels.get(vscode.window.activeNotebookEditor?.notebook)?.showProgress()
+            ),
             registerCommand(
                 'language-julia.stopKernel',
                 async (node: NotebookNode | { notebookEditor: { notebookUri: vscode.Uri } }) =>

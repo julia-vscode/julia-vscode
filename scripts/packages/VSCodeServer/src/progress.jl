@@ -1,31 +1,47 @@
 struct VSCodeLogger <: Logging.AbstractLogger
     parent::Union{Nothing, Logging.AbstractLogger}
+    notebook_execution::Union{Nothing, Int}
 end
-VSCodeLogger() = VSCodeLogger(nothing)
+VSCodeLogger(parent=nothing) = VSCodeLogger(parent, nothing)
 
 const logger_lock = ReentrantLock()
 function Logging.handle_message(j::VSCodeLogger, level, message, _module,
     group, id, file, line; kwargs...)
-    isprogress = try_process_progress(level, message, _module, group, id, file, line; kwargs...) do progress
+    # Logging catches errors from handle_message and logs them again. An interrupt
+    # delivered while flushing notebook progress must reach the running cell.
+    if j.notebook_execution !== nothing && group === :logevent_error
+        exception = get(kwargs, :exception, nothing)
+        exception isa Tuple{InterruptException,Any} && throw(first(exception))
+    end
+    try_process_progress(level, message, _module, group, id, file, line; kwargs...) do progress
         lock(logger_lock)
         try
-            JSONRPC.send_notification(conn_endpoint[], "repl/updateProgress", progress)
+            if j.notebook_execution === nothing
+                JSONRPC.send_notification(conn_endpoint[], "repl/updateProgress", progress)
+            else
+                # Child tasks inherit the logger and may report after another cell has started.
+                # Keep the full UUID as a string across the JavaScript boundary.
+                JSONRPC.send_notification(conn_endpoint[], "notebook/updateProgress", (
+                    executionOrder = j.notebook_execution, id = string(progress.id),
+                    name = progress.name, fraction = progress.fraction, done = progress.done,
+                ))
+            end
             JSONRPC.flush(conn_endpoint[])
+            # flush drains the queue. Let the writer finish the pending socket write
+            # before a CPU-bound cell takes control again.
+            j.notebook_execution === nothing || yield()
         catch err
-            @_debug "Failed to send 'repl/updateProgress' message" exception=(err, catch_backtrace())
+            j.notebook_execution !== nothing && err isa InterruptException && rethrow()
+            @_debug "Failed to send progress update" exception=(err, catch_backtrace())
             return nothing
         finally
             unlock(logger_lock)
         end
-    end isa Some
-
-    if isprogress
-        return nothing
     end
 
     previous_logger = get_previous_logger(j)
 
-    # Pass through non-progress log messages to the global logger iff the global logger would handle it:
+    # Let the parent logger apply its usual filters, including for progress events.
     if (Base.invokelatest(Logging.min_enabled_level, previous_logger) <= Logging.LogLevel(level) ||
         Base.CoreLogging.env_override_minlevel(group, _module)) &&
        Base.invokelatest(Logging.shouldlog, previous_logger, level, _module, group, id)
