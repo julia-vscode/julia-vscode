@@ -145,40 +145,10 @@ export class JuliaKernel {
             }
 
             while (this._scheduledExecutionRequests.length > 0) {
-                this._currentExecutionRequest = this._scheduledExecutionRequests.shift()
-
-                if (this._currentExecutionRequest.token.isCancellationRequested) {
-                    console.log('this is cancelled')
-                } else {
-                    const executionOrder = ++this._current_request_id
-                    this._currentExecutionRequest.executionOrder = executionOrder
-
-                    const cellPath = this.mapCellToPath(this._currentExecutionRequest.cell.document.uri.toString())
-
-                    const runStartTime = Date.now()
-                    this._currentExecutionRequest.start(runStartTime)
-
-                    const result = await this._msgConnection.sendRequest(requestTypeRunCell, {
-                        filename: cellPath,
-                        line: 0,
-                        column: 0,
-                        code: this._currentExecutionRequest.cell.document.getText(),
-                    })
-
-                    if (this.stopDebugSessionAfterExecution && this.activeDebugSession) {
-                        vscode.debug.stopDebugging(this.activeDebugSession)
-                    }
-
-                    if (!result.success) {
-                        this._currentExecutionRequest.appendOutput(
-                            new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.error(result.error)])
-                        )
-                    }
-
-                    const runEndTime = Date.now()
-                    this._currentExecutionRequest.end(result.success, runEndTime)
+                const execution = this._scheduledExecutionRequests.shift()
+                if (!execution.token.isCancellationRequested) {
+                    await this.runCell(execution)
                 }
-                this._currentExecutionRequest = null
 
                 this._onCellRunFinished.fire()
 
@@ -188,6 +158,36 @@ export class JuliaKernel {
             }
 
             await this._processExecutionRequests.wait()
+        }
+    }
+
+    private async runCell(execution: vscode.NotebookCellExecution) {
+        const executionOrder = ++this._current_request_id
+        execution.executionOrder = executionOrder
+        const filename = this.mapCellToPath(execution.cell.document.uri.toString())
+        execution.start(Date.now())
+
+        this._currentExecutionRequest = execution
+        try {
+            const result = await this._msgConnection.sendRequest(requestTypeRunCell, {
+                filename,
+                line: 0,
+                column: 0,
+                code: execution.cell.document.getText(),
+            })
+
+            if (this.stopDebugSessionAfterExecution && this.activeDebugSession) {
+                vscode.debug.stopDebugging(this.activeDebugSession)
+            }
+
+            if (!result.success) {
+                execution.appendOutput(
+                    new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.error(result.error)])
+                )
+            }
+            execution.end(result.success, Date.now())
+        } finally {
+            this._currentExecutionRequest = null
         }
     }
 
@@ -417,6 +417,11 @@ export class JuliaKernel {
             this._kernelProcess.on('close', async (code) => {
                 tokenSource.cancel()
                 processExecutionRequests.notify()
+
+                const execution = this._scheduledExecutionRequests.shift()
+                if (!execution.token.isCancellationRequested) {
+                    await this.runCell(execution)
+                }
 
                 this._onCellRunFinished.fire()
                 this._onStopped.fire(undefined)
