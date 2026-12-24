@@ -28,8 +28,15 @@ const notifyTypeStreamoutput = new NotificationType<{
     name: string
     data: string
 }>('streamoutput')
+const requestTypeClaimInterrupt = new RequestType<{ executionOrder: number }, boolean, void>('notebook/claimInterrupt')
 const requestTypeRunCell = new RequestType<
-    { filename: string; line: number; column: number; code: string },
+    {
+        filename: string
+        line: number
+        column: number
+        code: string
+        executionOrder: number
+    },
     { success: boolean; error: { message: string; name: string; stack: string } },
     void
 >('notebook/runcell')
@@ -64,7 +71,11 @@ export class JuliaKernel {
     private _localDisposables: vscode.Disposable[] = []
 
     private _scheduledExecutionRequests: vscode.NotebookCellExecution[] = []
-    private _currentExecutionRequest: vscode.NotebookCellExecution = null
+    private currentCell?: {
+        execution: vscode.NotebookCellExecution
+        cancellation: vscode.CancellationTokenSource
+        interruptTimer?: NodeJS.Timeout
+    }
     private _processExecutionRequests = new Subject()
 
     private _kernelProcess: ChildProcess
@@ -130,8 +141,11 @@ export class JuliaKernel {
         // Now create execution object that actually will run the code
         const execution = this.controller.createNotebookCellExecution(cell)
         execution.token.onCancellationRequested(() => {
-            execution.end(undefined)
-            this.interrupt()
+            if (execution === this.currentCell?.execution) {
+                this.interrupt()
+            } else {
+                execution.end(undefined)
+            }
         })
         this._scheduledExecutionRequests.push(execution)
 
@@ -167,14 +181,20 @@ export class JuliaKernel {
         const filename = this.mapCellToPath(execution.cell.document.uri.toString())
         execution.start(Date.now())
 
-        this._currentExecutionRequest = execution
+        const cancellation = new vscode.CancellationTokenSource()
+        this.currentCell = { execution, cancellation }
         try {
-            const result = await this._msgConnection.sendRequest(requestTypeRunCell, {
-                filename,
-                line: 0,
-                column: 0,
-                code: execution.cell.document.getText(),
-            })
+            const result = await this._msgConnection.sendRequest(
+                requestTypeRunCell,
+                {
+                    filename,
+                    line: 0,
+                    column: 0,
+                    code: execution.cell.document.getText(),
+                    executionOrder,
+                },
+                cancellation.token
+            )
 
             if (this.stopDebugSessionAfterExecution && this.activeDebugSession) {
                 vscode.debug.stopDebugging(this.activeDebugSession)
@@ -185,10 +205,16 @@ export class JuliaKernel {
                     new vscode.NotebookCellOutput([vscode.NotebookCellOutputItem.error(result.error)])
                 )
             }
-            execution.end(result.success, Date.now())
+            execution.end(execution.token.isCancellationRequested ? undefined : result.success, Date.now())
         } finally {
-            this._currentExecutionRequest = null
+            this.clearCurrentCell()
         }
+    }
+
+    private clearCurrentCell() {
+        clearTimeout(this.currentCell?.interruptTimer)
+        this.currentCell?.cancellation.dispose()
+        this.currentCell = undefined
     }
 
     public async toggleDebugging() {
@@ -276,7 +302,7 @@ export class JuliaKernel {
                 )
 
                 this._msgConnection.onNotification(notifyTypeDisplay, ({ items }) => {
-                    const execution = this._currentExecutionRequest
+                    const execution = this.currentCell?.execution
                     if (execution) {
                         execution.appendOutput(
                             new vscode.NotebookCellOutput(
@@ -302,14 +328,14 @@ export class JuliaKernel {
                     { output: vscode.NotebookCellOutput | undefined; name: 'stdout' | 'stderr' }
                 >()
                 this._msgConnection.onNotification(notifyTypeStreamoutput, ({ name, data }) => {
-                    const execution = this._currentExecutionRequest
+                    const execution = this.currentCell?.execution
                     if (!execution) {
                         return
                     }
                     if (name === 'stdout' || name === 'stderr') {
                         // Ensure \r is in a seprate line.
                         data.split(/(\r)/).forEach((line) => {
-                            const previousOutput = outputsPerExecution.get(this._currentExecutionRequest)
+                            const previousOutput = outputsPerExecution.get(execution)
                             if (previousOutput?.name === name) {
                                 execution.appendOutputItems(
                                     [vscode.NotebookCellOutputItem[name](line)],
@@ -320,7 +346,7 @@ export class JuliaKernel {
                                     vscode.NotebookCellOutputItem[name](line),
                                 ])
                                 execution.appendOutput([output])
-                                outputsPerExecution.set(this._currentExecutionRequest, { output, name })
+                                outputsPerExecution.set(execution, { output, name })
                             }
                         })
                     } else {
@@ -328,6 +354,17 @@ export class JuliaKernel {
                     }
                 })
 
+                this._msgConnection.onRequest(requestTypeClaimInterrupt, ({ executionOrder }) => {
+                    // Only one path can claim an interrupt. Once SIGINT has fired, a queued
+                    // RPC cancellation must not interrupt a yielding catch or finally block.
+                    const cell = this.currentCell
+                    if (!cell?.interruptTimer || cell.execution.executionOrder !== executionOrder) {
+                        return false
+                    }
+                    clearTimeout(cell.interruptTimer)
+                    cell.interruptTimer = undefined
+                    return true
+                })
                 this._msgConnection.listen()
 
                 this._onConnected.fire(null)
@@ -418,11 +455,6 @@ export class JuliaKernel {
                 tokenSource.cancel()
                 processExecutionRequests.notify()
 
-                const execution = this._scheduledExecutionRequests.shift()
-                if (!execution.token.isCancellationRequested) {
-                    await this.runCell(execution)
-                }
-
                 this._onCellRunFinished.fire()
                 this._onStopped.fire(undefined)
                 outputChannel.appendLine(`Kernel closed with ${code}.`)
@@ -464,6 +496,7 @@ export class JuliaKernel {
     }
 
     public async stop() {
+        this.clearCurrentCell()
         if (this._kernelProcess) {
             this._kernelProcess.kill()
             this._kernelProcess = undefined
@@ -475,6 +508,25 @@ export class JuliaKernel {
     }
 
     public async interrupt() {
-        this._kernelProcess?.kill('SIGINT')
+        const cell = this.currentCell
+        if (!cell) {
+            return
+        }
+        if (cell.cancellation.token.isCancellationRequested) {
+            clearTimeout(cell.interruptTimer)
+            cell.interruptTimer = undefined
+            this._kernelProcess?.kill('SIGINT')
+            return
+        }
+
+        // A CPU-bound cell may never yield to the RPC reader. Escalate only if this
+        // request is still running and Julia hasn't acknowledged the interrupt.
+        cell.cancellation.cancel()
+        cell.interruptTimer = setTimeout(() => {
+            cell.interruptTimer = undefined
+            if (this.currentCell === cell) {
+                this._kernelProcess?.kill('SIGINT')
+            }
+        }, 1000)
     }
 }
