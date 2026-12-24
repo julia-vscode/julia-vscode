@@ -634,6 +634,10 @@ function startREPLMsgServer(pipename: string, juliaExecutable?: JuliaExecutable)
 }
 
 const replProgress = new ProgressReporter('Julia', interrupt)
+export const onDidChangeREPLProgress = replProgress.onDidChangeActive
+export function hasREPLProgress() {
+    return replProgress.active
+}
 
 interface InlayHintConfig {
     position: number[]

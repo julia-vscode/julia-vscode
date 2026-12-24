@@ -6,6 +6,8 @@ export interface ProgressUpdate {
     done: boolean
 }
 
+type ProgressDisplay = 'window' | 'status' | 'hidden'
+
 interface Meter {
     started: Date
     update: ProgressUpdate
@@ -19,12 +21,19 @@ interface Meter {
 export class ProgressReporter {
     private readonly meters = new Map<string | number, Meter>()
 
+    private readonly activity = new vscode.EventEmitter<void>()
+    readonly onDidChangeActive = this.activity.event
     private fallback?: Meter
+    private display: ProgressDisplay = 'window'
+    private status?: NotebookProgressStatus
+
+    get active() {
+        return this.meters.size > 0 || !!this.fallback
+    }
 
     constructor(
         private readonly title: string,
-        private readonly interrupt: () => void,
-        private visible = true
+        private readonly interrupt: () => void
     ) {}
 
     // Dismissing the notification list can bring the oldest task to the front.
@@ -34,17 +43,19 @@ export class ProgressReporter {
             return
         }
         this.fallback = { started: new Date(), update: { name, fraction: null, done: false } }
-        if (this.visible && !this.meters.size) {
+        if (!this.meters.size) {
             this.show(this.fallback)
+            this.activity.fire()
         }
     }
 
     update(id: string | number, update: ProgressUpdate) {
+        const wasActive = this.active
         const meter = this.meters.get(id)
         if (update.done) {
             meter?.window?.finish()
             this.meters.delete(id)
-            if (meter && this.visible && this.fallback && !this.meters.size) {
+            if (meter && this.fallback && !this.meters.size) {
                 this.show(this.fallback)
             }
         } else if (meter) {
@@ -55,32 +66,58 @@ export class ProgressReporter {
             this.fallback?.window?.finish()
             const next = { started: new Date(), update }
             this.meters.set(id, next)
-            if (this.visible) {
-                this.show(next)
-            }
+            this.show(next)
+        }
+        if (this.display === 'status') {
+            this.renderStatus(!meter && !update.done)
+        }
+        if (wasActive !== this.active) {
+            this.activity.fire()
         }
     }
 
-    setVisible(visible: boolean) {
-        if (this.visible === visible) {
+    setDisplay(display: ProgressDisplay) {
+        if (this.display === display) {
             return
         }
-        this.visible = visible
-        if (visible && this.fallback && !this.meters.size) {
-            this.show(this.fallback)
-        } else {
-            this.fallback?.window?.finish()
-        }
-        for (const meter of this.meters.values()) {
-            if (visible) {
-                this.show(meter, true)
-            } else {
-                meter.window?.finish()
+        this.hide()
+        this.display = display
+        if (display === 'window') {
+            if (!this.meters.size && this.fallback) {
+                this.show(this.fallback)
             }
+            for (const meter of this.meters.values()) {
+                this.show(meter, true)
+            }
+        } else if (display === 'status') {
+            this.renderStatus()
+        }
+    }
+
+    private renderStatus(initial = false) {
+        const meter = Array.from(this.meters.values()).at(-1)
+        if (!meter) {
+            this.hide()
+            return
+        }
+        this.status ??= new NotebookProgressStatus()
+        const { message } = progressReport(meter.update, initial ? undefined : meter.started)
+        this.status.label.text = message ? `${this.title}: ${message}` : this.title
+    }
+
+    private hide() {
+        this.status?.dispose()
+        this.status = undefined
+        this.fallback?.window?.finish()
+        for (const meter of this.meters.values()) {
+            meter.window?.finish()
         }
     }
 
     private show(meter: Meter, restored = false) {
+        if (this.display !== 'window') {
+            return
+        }
         // One native progress task keeps the spinner running across message updates.
         void vscode.window.withProgress(
             { location: vscode.ProgressLocation.Window, title: this.title, cancellable: true },
@@ -101,12 +138,39 @@ export class ProgressReporter {
     }
 
     clear() {
-        this.fallback?.window?.finish()
-        this.fallback = undefined
-        for (const meter of this.meters.values()) {
-            meter.window?.finish()
+        if (this.active) {
+            this.hide()
+            this.fallback = undefined
+            this.meters.clear()
+            this.activity.fire()
         }
-        this.meters.clear()
+    }
+}
+
+// Updating a status item's text recreates all its icons. Keep the spinner in
+// a static item next to the changing label so that its animation can continue.
+class NotebookProgressStatus implements vscode.Disposable {
+    private readonly spinner = vscode.window.createStatusBarItem(
+        'notebookProgressIcon',
+        vscode.StatusBarAlignment.Left,
+        101
+    )
+    readonly label = vscode.window.createStatusBarItem('notebookProgress', vscode.StatusBarAlignment.Left, 100)
+
+    constructor() {
+        this.spinner.text = '$(loading~spin)'
+        this.spinner.name = 'Julia Notebook Progress Icon'
+        this.label.name = 'Julia Notebook Progress'
+        for (const item of [this.spinner, this.label]) {
+            item.tooltip = 'Show notebook cancellation options'
+            item.command = 'language-julia.showNotebookProgress'
+            item.show()
+        }
+    }
+
+    dispose() {
+        this.spinner.dispose()
+        this.label.dispose()
     }
 }
 

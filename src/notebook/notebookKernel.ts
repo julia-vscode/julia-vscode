@@ -18,6 +18,7 @@ import { getAbsEnvPath } from '../jlpkgenv'
 import { JuliaExecutable } from '../executables'
 import { getCrashReportingPipename, handleNewCrashReportFromException } from '../telemetry'
 import { generatePipeName, getCustomEnvironmentVariables, inferJuliaNumThreads } from '../utils'
+import { hasREPLProgress, onDidChangeREPLProgress } from '../interactive/repl'
 import { ProgressReporter, ProgressUpdate } from '../progress'
 import { JuliaNotebookFeature } from './notebookFeature'
 import { DebugConfigTreeProvider } from '../debugger/debugConfig'
@@ -115,10 +116,17 @@ export class JuliaKernel {
         private notebookFeature: JuliaNotebookFeature,
         private compiledProvider: DebugConfigTreeProvider
     ) {
-        const isActive = () => vscode.window.activeNotebookEditor?.notebook === notebook
-        this.progress = new ProgressReporter('Notebook', () => this.interrupt(), isActive())
+        // VS Code has one native window progress slot. Reserve it for the REPL
+        // while both the REPL and the focused notebook are running.
+        this.progress = new ProgressReporter('Notebook', () => this.interrupt())
+        const updateDisplay = () => {
+            const active = vscode.window.activeNotebookEditor?.notebook.uri.toString() === this.notebook.uri.toString()
+            this.progress.setDisplay(!active ? 'hidden' : hasREPLProgress() ? 'status' : 'window')
+        }
+        updateDisplay()
         this._localDisposables.push(
-            vscode.window.onDidChangeActiveNotebookEditor(() => this.progress.setVisible(isActive()))
+            vscode.window.onDidChangeActiveNotebookEditor(updateDisplay),
+            onDidChangeREPLProgress(updateDisplay)
         )
         this.run(this._tokenSource.token)
     }
@@ -531,6 +539,19 @@ export class JuliaKernel {
 
     public async restart() {
         this.notebookFeature.restart(this)
+    }
+
+    public async showProgress() {
+        const cell = this.currentCell
+        if (!cell || !this.progress.active) {
+            return
+        }
+        const choice = await vscode.window.showQuickPick(['Cancel notebook cell'], {
+            title: `Julia: ${path.basename(this.notebook.uri.fsPath)}`,
+        })
+        if (choice && cell === this.currentCell && !cell.cancellation.token.isCancellationRequested) {
+            await this.interrupt()
+        }
     }
 
     public async interrupt() {
