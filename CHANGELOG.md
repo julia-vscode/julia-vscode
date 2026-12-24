@@ -5,6 +5,9 @@ All notable changes to the Julia extension will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+### Added
+- Julia notebooks now show ProgressLogging updates in the status bar for the active notebook. Progress clears when the cell finishes, fails, or is interrupted. The `julia.useProgressFrontend` setting controls this feature.
+
 ### Changed
 - Progress events now reach loggers that accept them, so a logger such as `TerminalLogger` can display progress alongside the VS Code status bar.
 - The extension no longer sends the Application Insights SDK's automatic heartbeat. The SDK sent a `HeartbeatState` metric every 15 minutes from every running copy of the extension; we never used it, and it made up nearly all of the telemetry data we were paying to store ([#4281](https://github.com/julia-vscode/julia-vscode/pull/4281)).

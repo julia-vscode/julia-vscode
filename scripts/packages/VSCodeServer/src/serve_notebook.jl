@@ -4,6 +4,7 @@ JSONRPC.@dict_readable struct NotebookRunCellArguments <: JSONRPC.Outbound
     column::Int
     code::String
     executionOrder::Int
+    useProgressFrontend::Bool
 end
 
 const notebook_runcell_request_type = JSONRPC.RequestType("notebook/runcell", NotebookRunCellArguments, NamedTuple{(:success, :error),Tuple{Bool,NamedTuple{(:message, :name, :stack),Tuple{String,String,String}}}})
@@ -44,7 +45,11 @@ function notebook_runcell_request(conn, params::NotebookRunCellArguments, token)
                 end
             end
             try
-                run_cell()
+                if params.useProgressFrontend
+                    Logging.with_logger(run_cell, VSCodeLogger(nothing, params.executionOrder))
+                else
+                    run_cell()
+                end
             finally
                 active[] = false
                 close(registration)

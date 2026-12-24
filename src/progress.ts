@@ -23,7 +23,8 @@ export class ProgressReporter {
 
     constructor(
         private readonly title: string,
-        private readonly interrupt: () => void
+        private readonly interrupt: () => void,
+        private visible = true
     ) {}
 
     // Dismissing the notification list can bring the oldest task to the front.
@@ -33,7 +34,7 @@ export class ProgressReporter {
             return
         }
         this.fallback = { started: new Date(), update: { name, fraction: null, done: false } }
-        if (!this.meters.size) {
+        if (this.visible && !this.meters.size) {
             this.show(this.fallback)
         }
     }
@@ -43,7 +44,7 @@ export class ProgressReporter {
         if (update.done) {
             meter?.window?.finish()
             this.meters.delete(id)
-            if (meter && this.fallback && !this.meters.size) {
+            if (meter && this.visible && this.fallback && !this.meters.size) {
                 this.show(this.fallback)
             }
         } else if (meter) {
@@ -54,7 +55,28 @@ export class ProgressReporter {
             this.fallback?.window?.finish()
             const next = { started: new Date(), update }
             this.meters.set(id, next)
-            this.show(next)
+            if (this.visible) {
+                this.show(next)
+            }
+        }
+    }
+
+    setVisible(visible: boolean) {
+        if (this.visible === visible) {
+            return
+        }
+        this.visible = visible
+        if (visible && this.fallback && !this.meters.size) {
+            this.show(this.fallback)
+        } else {
+            this.fallback?.window?.finish()
+        }
+        for (const meter of this.meters.values()) {
+            if (visible) {
+                this.show(meter, true)
+            } else {
+                meter.window?.finish()
+            }
         }
     }
 

@@ -18,6 +18,7 @@ import { getAbsEnvPath } from '../jlpkgenv'
 import { JuliaExecutable } from '../executables'
 import { getCrashReportingPipename, handleNewCrashReportFromException } from '../telemetry'
 import { generatePipeName, getCustomEnvironmentVariables, inferJuliaNumThreads } from '../utils'
+import { ProgressReporter, ProgressUpdate } from '../progress'
 import { JuliaNotebookFeature } from './notebookFeature'
 import { DebugConfigTreeProvider } from '../debugger/debugConfig'
 
@@ -28,6 +29,11 @@ const notifyTypeStreamoutput = new NotificationType<{
     name: string
     data: string
 }>('streamoutput')
+interface NotebookProgressUpdate extends ProgressUpdate {
+    executionOrder: number
+    id: string
+}
+const notifyTypeProgress = new NotificationType<NotebookProgressUpdate>('notebook/updateProgress')
 const requestTypeClaimInterrupt = new RequestType<{ executionOrder: number }, boolean, void>('notebook/claimInterrupt')
 const requestTypeRunCell = new RequestType<
     {
@@ -36,6 +42,7 @@ const requestTypeRunCell = new RequestType<
         column: number
         code: string
         executionOrder: number
+        useProgressFrontend: boolean
     },
     { success: boolean; error: { message: string; name: string; stack: string } },
     void
@@ -92,6 +99,7 @@ export class JuliaKernel {
     private _onStopped = new vscode.EventEmitter<void>()
     public onStopped = this._onStopped.event
 
+    private readonly progress: ProgressReporter
     private _tokenSource = new vscode.CancellationTokenSource()
 
     private debuggerPipename: string | null
@@ -107,6 +115,11 @@ export class JuliaKernel {
         private notebookFeature: JuliaNotebookFeature,
         private compiledProvider: DebugConfigTreeProvider
     ) {
+        const isActive = () => vscode.window.activeNotebookEditor?.notebook === notebook
+        this.progress = new ProgressReporter('Notebook', () => this.interrupt(), isActive())
+        this._localDisposables.push(
+            vscode.window.onDidChangeActiveNotebookEditor(() => this.progress.setVisible(isActive()))
+        )
         this.run(this._tokenSource.token)
     }
 
@@ -192,6 +205,7 @@ export class JuliaKernel {
                     column: 0,
                     code: execution.cell.document.getText(),
                     executionOrder,
+                    useProgressFrontend: vscode.workspace.getConfiguration('julia').get<boolean>('useProgressFrontend'),
                 },
                 cancellation.token
             )
@@ -215,6 +229,7 @@ export class JuliaKernel {
         clearTimeout(this.currentCell?.interruptTimer)
         this.currentCell?.cancellation.dispose()
         this.currentCell = undefined
+        this.progress.clear()
     }
 
     public async toggleDebugging() {
@@ -354,6 +369,17 @@ export class JuliaKernel {
                     }
                 })
 
+                this._msgConnection.onNotification(notifyTypeProgress, (update) => {
+                    // A task can outlive the cell and reuse the same progress ID as a rerun.
+                    const cell = this.currentCell
+                    if (
+                        cell &&
+                        cell.execution.executionOrder === update.executionOrder &&
+                        !cell.cancellation.token.isCancellationRequested
+                    ) {
+                        this.progress.update(update.id, update)
+                    }
+                })
                 this._msgConnection.onRequest(requestTypeClaimInterrupt, ({ executionOrder }) => {
                     // Only one path can claim an interrupt. Once SIGINT has fired, a queued
                     // RPC cancellation must not interrupt a yielding catch or finally block.
@@ -512,6 +538,7 @@ export class JuliaKernel {
         if (!cell) {
             return
         }
+        this.progress.clear()
         if (cell.cancellation.token.isCancellationRequested) {
             clearTimeout(cell.interruptTimer)
             cell.interruptTimer = undefined
