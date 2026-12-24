@@ -1431,11 +1431,7 @@ export function activate(
             setContext('julia.hasREPL', false)
         }),
         onStartEval(() => {
-            replProgress.update('evaluation', {
-                name: 'Evaluating…',
-                fraction: null,
-                done: false,
-            })
+            replProgress.setFallback('Evaluating…')
             setContext('julia.isEvaluating', true)
         }),
         onFinishEval(() => {

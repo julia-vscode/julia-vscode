@@ -19,28 +19,46 @@ interface Meter {
 export class ProgressReporter {
     private readonly meters = new Map<string | number, Meter>()
 
+    private fallback?: Meter
+
     constructor(
         private readonly title: string,
         private readonly interrupt: () => void
     ) {}
+
+    // Dismissing the notification list can bring the oldest task to the front.
+    // Only show the REPL's generic evaluation task when no named meter is running.
+    setFallback(name: string) {
+        if (this.fallback) {
+            return
+        }
+        this.fallback = { started: new Date(), update: { name, fraction: null, done: false } }
+        if (!this.meters.size) {
+            this.show(this.fallback)
+        }
+    }
 
     update(id: string | number, update: ProgressUpdate) {
         const meter = this.meters.get(id)
         if (update.done) {
             meter?.window?.finish()
             this.meters.delete(id)
+            if (meter && this.fallback && !this.meters.size) {
+                this.show(this.fallback)
+            }
         } else if (meter) {
             const previous = meter.update.fraction
             meter.update = update
             meter.window?.progress.report(progressReport(update, meter.started, previous))
         } else {
+            this.fallback?.window?.finish()
             const next = { started: new Date(), update }
             this.meters.set(id, next)
             this.show(next)
         }
     }
 
-    private show(meter: Meter) {
+    private show(meter: Meter, restored = false) {
         // One native progress task keeps the spinner running across message updates.
         void vscode.window.withProgress(
             { location: vscode.ProgressLocation.Window, title: this.title, cancellable: true },
@@ -50,16 +68,19 @@ export class ProgressReporter {
                     meter.window = {
                         progress,
                         finish: () => {
+                            meter.window = undefined
                             cancellation.dispose()
                             resolve()
                         },
                     }
-                    progress.report(progressReport(meter.update))
+                    progress.report(progressReport(meter.update, restored ? meter.started : undefined))
                 })
         )
     }
 
     clear() {
+        this.fallback?.window?.finish()
+        this.fallback = undefined
         for (const meter of this.meters.values()) {
             meter.window?.finish()
         }
