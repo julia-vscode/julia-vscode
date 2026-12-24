@@ -6,7 +6,7 @@ VSCodeLogger() = VSCodeLogger(nothing)
 const logger_lock = ReentrantLock()
 function Logging.handle_message(j::VSCodeLogger, level, message, _module,
     group, id, file, line; kwargs...)
-    isprogress = try_process_progress(level, message, _module, group, id, file, line; kwargs...) do progress
+    try_process_progress(level, message, _module, group, id, file, line; kwargs...) do progress
         lock(logger_lock)
         try
             JSONRPC.send_notification(conn_endpoint[], "repl/updateProgress", progress)
@@ -17,15 +17,11 @@ function Logging.handle_message(j::VSCodeLogger, level, message, _module,
         finally
             unlock(logger_lock)
         end
-    end isa Some
-
-    if isprogress
-        return nothing
     end
 
     previous_logger = get_previous_logger(j)
 
-    # Pass through non-progress log messages to the global logger iff the global logger would handle it:
+    # Let the parent logger apply its usual filters, including for progress events.
     if (Base.invokelatest(Logging.min_enabled_level, previous_logger) <= Logging.LogLevel(level) ||
         Base.CoreLogging.env_override_minlevel(group, _module)) &&
        Base.invokelatest(Logging.shouldlog, previous_logger, level, _module, group, id)
