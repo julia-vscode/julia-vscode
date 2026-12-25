@@ -1,5 +1,6 @@
 import * as vscode from 'vscode'
 import { constructCommandString, onEvent, registerCommand, setContext } from '../utils'
+import { affectsGpuRenderer, splitForGpuRenderer } from './gpuResultWorkaround'
 
 const LINE_INF = 9999
 
@@ -29,7 +30,7 @@ export class Result {
     text: string
     range: vscode.Range
     content: ResultContent
-    decoration: vscode.TextEditorDecorationType
+    decorations: vscode.TextEditorDecorationType[]
     destroyed: boolean
     removeEmitter: vscode.EventEmitter<undefined>
     onDidRemove: vscode.Event<undefined>
@@ -57,7 +58,7 @@ export class Result {
 
         this.content = content
 
-        if (this.decoration) {
+        if (this.decorations) {
             this.remove()
         }
 
@@ -69,16 +70,18 @@ export class Result {
             decoration.before.contentText = content.content
         }
 
-        this.decoration = vscode.window.createTextEditorDecorationType(decoration)
+        this.decorations = splitForGpuRenderer(decoration).map((d) => vscode.window.createTextEditorDecorationType(d))
 
         for (const ed of vscode.window.visibleTextEditors) {
             if (ed.document === this.document) {
-                ed.setDecorations(this.decoration, [
-                    {
-                        hoverMessage: this.content.hoverContent,
-                        range: this.decorationRange,
-                    },
-                ])
+                this.decorations.forEach((d, i) =>
+                    ed.setDecorations(d, [
+                        {
+                            hoverMessage: i === 0 ? this.content.hoverContent : undefined,
+                            range: this.decorationRange,
+                        },
+                    ])
+                )
             }
         }
     }
@@ -171,7 +174,7 @@ export class Result {
 
     remove(destroy: boolean = false) {
         this.destroyed = destroy
-        this.decoration.dispose()
+        this.decorations.forEach((d) => d.dispose())
         if (destroy) {
             this.removeEmitter.fire(undefined)
             this.removeEmitter.dispose()
@@ -187,6 +190,11 @@ export function activate(context: vscode.ExtensionContext) {
         // subscriptions
         onEvent(vscode.workspace.onDidChangeTextDocument, (e) => validateResults(e)),
         onEvent(vscode.window.onDidChangeVisibleTextEditors, (editors) => refreshResults(editors)),
+        onEvent(vscode.workspace.onDidChangeConfiguration, (e) => {
+            if (affectsGpuRenderer(e)) {
+                refreshResults(vscode.window.visibleTextEditors)
+            }
+        }),
         onEvent(vscode.window.onDidChangeTextEditorSelection, (changeEvent) =>
             updateContextKeyForSelections(changeEvent.textEditor, changeEvent.selections)
         ),
