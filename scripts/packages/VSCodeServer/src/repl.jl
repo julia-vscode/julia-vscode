@@ -137,7 +137,8 @@ end
 
     Call `f` while the REPL line editor is kept from reading the terminal, so that the
     input reaches the code run by `f`, with the terminal in cooked mode as for code typed
-    at the prompt. Call `restore_repl_raw_mode` when `f` is done.
+    at the prompt. Call `restore_repl_raw_mode` as soon as the code that reads the
+    terminal is done.
     """
     function hold_repl_input(f)
         l = repl_input_lock()

@@ -233,6 +233,12 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, @nospecial
 
                     errs
                 finally
+                    # Give the terminal back to the line editor before the result is
+                    # displayed. Once `repl/finisheval` is sent, Ctrl+C no longer sends
+                    # `repl/interrupt`, and a terminal in cooked mode would turn it into
+                    # SIGINT, which Julia raises in whichever task runs next, such as one of
+                    # those of the connection to the editor.
+                    restore_repl_raw_mode()
                     try
                         JSONRPC.send_notification(conn_endpoint[], "repl/finisheval", nothing)
                     catch err
@@ -284,7 +290,8 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, @nospecial
         # Unlike code typed at the prompt, this code runs while the REPL line editor reads
         # the terminal, so keep the line editor from taking the input of the code, run the
         # code in cooked mode as at the prompt, and give the terminal back to the line
-        # editor in raw mode.
+        # editor in raw mode, again here in case the code did not run or a display left
+        # raw mode.
         g = () -> hold_repl_input() do
             try
                 f()
