@@ -281,7 +281,18 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, @nospecial
             end
         end
 
-        return PROGRESS_ENABLED[] ? Logging.with_logger(f, VSCodeLogger()) : f()
+        # Unlike code typed at the prompt, this code runs while the REPL line editor reads
+        # the terminal, so keep the line editor from taking the input of the code, run the
+        # code in cooked mode as at the prompt, and give the terminal back to the line
+        # editor in raw mode.
+        g = () -> hold_repl_input() do
+            try
+                f()
+            finally
+                restore_repl_raw_mode()
+            end
+        end
+        return PROGRESS_ENABLED[] ? Logging.with_logger(g, VSCodeLogger()) : g()
     end
 
     # run_with_backend wraps uncaught errors in an EvalError(Stack), so we call
