@@ -222,7 +222,7 @@ VSCodeServer.REPL.Terminals.raw!(t::ModeTerminal, raw::Bool) = (t.raw = raw; tru
     end
 
     @testset "set_repl_raw_mode" begin
-        # As around code typed at the prompt, bracketed paste is off in cooked mode.
+        # As around code typed at the prompt, bracketed paste is off while raw mode is off.
         term = ModeTerminal(Base.BufferStream(), IOBuffer(), true)
         paste = isdefined(VSCodeServer.REPL.Terminals, :enable_bracketed_paste)
         VSCodeServer.set_repl_raw_mode(term, false)
@@ -310,7 +310,7 @@ VSCodeServer.REPL.Terminals.raw!(t::ModeTerminal, raw::Bool) = (t.raw = raw; tru
             write(input, UInt8('d'))
             @test timedwait(() -> editor_got == UInt8['c', 'd'], 5.0) === :ok
 
-            # Ctrl+D in cooked mode ends the input of the code, as closing `input` does
+            # Ctrl+D with raw mode off ends the input of the code, as closing `input` does
             # here. Once the evaluation is done, the input must not be ended any more:
             # the line editor would end its prompt, and with it the REPL.
             term = ModeTerminal(input, IOBuffer(), true)
@@ -350,7 +350,7 @@ VSCodeServer.REPL.Terminals.raw!(t::ModeTerminal, raw::Bool) = (t.raw = raw; tru
                     VSCodeServer.restore_repl_raw_mode(term)
                 end
             end
-            # Once in cooked mode, the evaluation does not yield until it waits in
+            # Once raw mode is off, the evaluation does not yield until it waits in
             # `readline`.
             @test timedwait(() -> !term.raw, 5.0) === :ok
             schedule(evaluation, InterruptException(); error = true)

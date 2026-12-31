@@ -80,7 +80,7 @@ end
 # given the lock then, it would block on the terminal while holding it. An evaluation that
 # starts meanwhile reuses the held lock.
 #
-# The held code runs in cooked mode, as code typed at the prompt does.
+# The held code runs with raw mode off, as code typed at the prompt does.
 @static if VERSION >= v"1.12-"
     mutable struct ReplInputHold
         # The `line_modify_lock` of the line editor.
@@ -135,10 +135,9 @@ end
     """
         hold_repl_input(f)
 
-    Call `f` while the REPL line editor is kept from reading the terminal, so that the
-    input reaches the code run by `f`, with the terminal in cooked mode as for code typed
-    at the prompt. Call `restore_repl_raw_mode` as soon as the code that reads the
-    terminal is done.
+    Call `f` while the REPL line editor is kept from reading the terminal, so that the input
+    reaches the code run by `f`, with raw mode off as for code typed at the prompt. Call
+    `restore_repl_raw_mode` as soon as the code that reads the terminal is done.
     """
     function hold_repl_input(f)
         l = repl_input_lock()
@@ -196,12 +195,11 @@ else
 end
 
 # The line editor sets the terminal to raw mode when it starts a prompt, and expects it to
-# stay so until the prompt ends. Code evaluated meanwhile can leave the terminal in cooked
-# mode: `hold_repl_input` sets it, and a pager or a terminal menu leaves raw mode when it is
-# done. The line editor would then get cooked input, which the terminal echoes and passes
-# on only at the end of a line.
+# stay so until the prompt ends. Code evaluated meanwhile can turn raw mode off:
+# `hold_repl_input` does, and so does a pager or a terminal menu when it is done. The line
+# editor would then get its input a line at a time, echoed by the terminal.
 #
-# In cooked mode, Ctrl+D ends the input, and the terminal stays at its end until that is
+# With raw mode off, Ctrl+D ends the input, and the terminal stays at its end until that is
 # reset. The line editor resets it only when it starts a prompt, so at the prompt it would
 # find the input ended and close the REPL.
 restore_repl_raw_mode() = isREPL() ? restore_repl_raw_mode(Base.active_repl.t) : nothing
