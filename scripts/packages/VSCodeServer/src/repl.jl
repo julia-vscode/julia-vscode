@@ -96,11 +96,14 @@ end
 
     const REPL_INPUT_HOLD = Ref{Union{Nothing,ReplInputHold}}(nothing)
 
-    function repl_input_lock()
-        isREPL() || return nothing
-        mistate = Base.active_repl.mistate
-        hasfield(typeof(mistate), :line_modify_lock) || return nothing
-        return mistate.line_modify_lock::ReentrantLock
+    repl_input_lock() = isREPL() ? repl_input_lock(Base.active_repl.mistate) : nothing
+
+    # `line_modify_lock` is internal to the REPL. If a later Julia removes it or changes its
+    # type, return `nothing`, so that the evaluation runs without the hold instead of failing.
+    function repl_input_lock(mistate)
+        isdefined(mistate, :line_modify_lock) || return nothing
+        l = getfield(mistate, :line_modify_lock)
+        return l isa ReentrantLock ? l : nothing
     end
 
     function hold_repl_input_task(hold::ReplInputHold, term)

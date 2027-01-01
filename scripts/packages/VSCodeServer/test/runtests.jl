@@ -245,6 +245,15 @@ VSCodeServer.REPL.Terminals.raw!(t::ModeTerminal, raw::Bool) = (t.raw = raw; tru
             MIState = VSCodeServer.LineEdit.MIState
             @test hasfield(MIState, :line_modify_lock) &&
                   fieldtype(MIState, :line_modify_lock) <: ReentrantLock
+
+            # If a later Julia removes the field or changes its type, the evaluation runs
+            # without the hold.
+            l = ReentrantLock()
+            other = Threads.SpinLock()
+            @test VSCodeServer.repl_input_lock((line_modify_lock = l,)) === l
+            @test VSCodeServer.repl_input_lock((line_modify_lock = other,)) === nothing
+            @test VSCodeServer.repl_input_lock((current_mode = nothing,)) === nothing
+            @test VSCodeServer.repl_input_lock(nothing) === nothing
         end
 
         @testset "hold_repl_input" begin
