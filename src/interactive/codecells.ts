@@ -1,5 +1,6 @@
 import * as vscode from 'vscode'
 import { getVersionedParamsAtPosition, onEvent, registerCommand } from '../utils'
+import { JuliaCellHeader, parseCellHeader } from './cellHeaders'
 import { handleNewCrashReportFromException } from '../telemetry'
 import * as modules from './modules'
 import * as repl from './repl'
@@ -21,7 +22,7 @@ function anyEvent<T>(...events: vscode.Event<T>[]): vscode.Event<T> {
 
 /** A cell in a Julia document */
 interface JuliaCell {
-    /** Optional Markdown-style header extracted from a cell delimiter line */
+    /** Title read from the cell delimiter line, undefined if it has none */
     header?: JuliaCellHeader
     /** Cell ID, starting from 0 */
     id: number
@@ -39,15 +40,6 @@ interface JuliaCell {
      * Undefined if the cell has no code.
      */
     codeRange?: vscode.Range
-}
-
-interface JuliaCellHeader {
-    /** Document line where this header was found */
-    line: number
-    /** Header text without the leading `#` marks */
-    name: string
-    /** Header level inferred from number of `#` marks */
-    level: number
 }
 
 /** Cells in a Julia document */
@@ -174,30 +166,6 @@ class JuliaCellManager implements vscode.Disposable {
         this.documentCells.clear()
     }
 
-    private getCellHeader(lineText: string, line: number): JuliaCellHeader | undefined {
-        for (const regex of this.cellDelimiters) {
-            const delimiterMatch = lineText.match(regex)
-            if (delimiterMatch === null || delimiterMatch.index !== 0) {
-                continue
-            }
-            const remainder = lineText.slice(delimiterMatch[0].length)
-            const headerMatch = remainder.match(/^\s*(#+)\s+(.*)$/)
-            if (headerMatch === null) {
-                return undefined
-            }
-            const name = headerMatch[2].trim()
-            if (name.length === 0) {
-                return undefined
-            }
-            return {
-                line,
-                name,
-                level: headerMatch[1].length,
-            }
-        }
-        return undefined
-    }
-
     private buildDocCells(document: vscode.TextDocument): JuliaCell[] {
         if (this.isJmdDocument(document)) {
             return this.buildJmdDocCells(document)
@@ -234,7 +202,11 @@ class JuliaCellManager implements vscode.Disposable {
                     : codeRangeEnd.isBefore(codeRangeStart)
                       ? undefined
                       : new vscode.Range(codeRangeStart, codeRangeEnd)
-            const header = this.getCellHeader(document.lineAt(cellRangeStart.line).text, cellRangeStart.line)
+            const header = parseCellHeader(
+                document.lineAt(cellRangeStart.line).text,
+                cellRangeStart.line,
+                this.cellDelimiters
+            )
             docCells.push({
                 id,
                 cellRange,
@@ -260,13 +232,21 @@ class JuliaCellManager implements vscode.Disposable {
                 : document.positionAt(text.length)
             const codeRangeStart = cellRangeStart.translate(1, 0)
             const codeRangeEnd = endMatch ? document.positionAt(endMatch.index - 1) : cellRangeEnd
-            let header = this.getCellHeader(document.lineAt(cellRangeStart.line).text, cellRangeStart.line)
+            let header = parseCellHeader(
+                document.lineAt(cellRangeStart.line).text,
+                cellRangeStart.line,
+                this.cellDelimiters
+            )
             if (
                 header === undefined &&
                 codeRangeStart.line < document.lineCount &&
                 codeRangeStart.line <= cellRangeEnd.line
             ) {
-                header = this.getCellHeader(document.lineAt(codeRangeStart.line).text, codeRangeStart.line)
+                header = parseCellHeader(
+                    document.lineAt(codeRangeStart.line).text,
+                    codeRangeStart.line,
+                    this.cellDelimiters
+                )
             }
             docCells.push({
                 id,
@@ -1076,7 +1056,7 @@ export class CodeCellFeature
             const selectionRange = new vscode.Range(headerLine, 0, headerLine, document.lineAt(headerLine).text.length)
             const symbol = new vscode.DocumentSymbol(
                 header.name,
-                `Markdown H${header.level}`,
+                '',
                 vscode.SymbolKind.Namespace,
                 range,
                 selectionRange

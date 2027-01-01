@@ -1126,7 +1126,7 @@
                 "julia.outline.contents.enabled": {
                     "type": "boolean",
                     "default": false,
-                    "markdownDescription": "Enable a `Contents` outline provider based on Markdown-style headers in cell delimiters."
+                    "markdownDescription": "Show a `Contents` section in the Outline view with the titles of the cells delimited by `#julia.cellDelimiters#`, such as `## Title`."
                 },
                 "julia.showRuntimeDiagnostics": {
                     "type": "boolean",

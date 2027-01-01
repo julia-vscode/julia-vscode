@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 ### Added
-- Added a `Contents` outline provider based on Markdown-style headers in cell delimiters, configurable via `julia.outline.contents.enabled`.
+- The Outline view can now list the titles of code cells, such as `## Title`, `# %% Title` or `# ## Title`, in a `Contents` section. Enable it with `julia.outline.contents.enabled` ([#4003](https://github.com/julia-vscode/julia-vscode/pull/4003)).
 
 ### Changed
 - The extension no longer sends the Application Insights SDK's automatic heartbeat. The SDK sent a `HeartbeatState` metric every 15 minutes from every running copy of the extension; we never used it, and it made up nearly all of the telemetry data we were paying to store ([#4281](https://github.com/julia-vscode/julia-vscode/pull/4281)).
