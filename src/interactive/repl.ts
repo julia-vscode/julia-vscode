@@ -3,24 +3,25 @@ import { Subject } from 'await-notify'
 import * as net from 'net'
 import { homedir } from 'os'
 import * as path from 'path'
-import { exec } from 'promisify-child-process'
 import { v4 as uuidv4 } from 'uuid'
 import * as vscode from 'vscode'
 import * as rpc from 'vscode-jsonrpc/node'
-import * as vslc from 'vscode-languageclient/node'
 import * as jlpkgenv from '../jlpkgenv'
 import { switchEnvToPath } from '../jlpkgenv'
 import { LanguageClientFeature } from '../languageClient'
-import { JuliaExecutable, ExecutableFeature, JuliaupChannel } from '../executables'
+import { isExpectedDocumentStateError } from '../languageServerErrors'
+import { JuliaExecutable, ExecutableFeature, JuliaupChannel, JuliaNotFoundError } from '../executables'
 import * as telemetry from '../telemetry'
 import {
     generatePipeName,
+    getCustomEnvironmentVariables,
     inferJuliaNumThreads,
     getVersionedParamsAtPosition,
+    onEvent,
     registerCommand,
     setContext,
-    wrapCrashReporting,
     parseVSCodeVariables,
+    wrapCrashReporting,
 } from '../utils'
 import * as completions from './completions'
 import { VersionedTextDocumentPositionParams } from './misc'
@@ -31,30 +32,45 @@ import { Frame, openFile } from './results'
 import { TaskRunnerTerminal } from '../taskRunnerTerminal'
 import { promise as fastq } from 'fastq'
 import { randomUUID } from 'crypto'
+import { promisify } from 'node:util'
+import child_process from 'node:child_process'
+import { Uri } from 'vscode'
+const exec = promisify(child_process.exec)
 
 let g_context: vscode.ExtensionContext = null
-let g_languageClient: vslc.LanguageClient = null
+let g_languageClientFeature: LanguageClientFeature = null
 let g_compiledProvider = null
 export const g_evalQueue = fastq(sendEvalRequest, 1)
 
 let g_terminal: vscode.Terminal = null
 
 export let g_connection: rpc.MessageConnection = undefined
+export let g_replDebugPipename: string | undefined = undefined
 
 let g_terminal_is_persistent: boolean = false
 
 let g_ExecutableFeature: ExecutableFeature
 
-function startREPLCommand() {
-    telemetry.traceEvent('command-startrepl')
-
-    startREPL(false, true)
+/**
+ * Report an internal error from interacting with the REPL process. Expected
+ * noise is filtered: `handleNewCrashReportFromException` drops the
+ * vscode-jsonrpc connection-teardown errors (the REPL connection uses the same
+ * library as the language client), and once the connection has been torn down
+ * (`g_connection` unset) nothing is reported at all — a crashed REPL process
+ * reports itself through the crash-reporting pipe.
+ */
+function reportREPLError(err: unknown) {
+    if (g_connection) {
+        telemetry.handleNewCrashReportFromException(err as Error, 'Extension')
+    }
 }
 
-function startREPLWithVersionCommand(versionName?: string) {
-    telemetry.traceEvent('command-startreplwithversion')
+async function startREPLCommand() {
+    await startREPL(false, true)
+}
 
-    startREPLWithVersion(versionName)
+async function startREPLWithVersionCommand(versionName?: string) {
+    await startREPLWithVersion(versionName)
 }
 
 async function confirmKill() {
@@ -118,6 +134,7 @@ async function stopREPL(onDeactivate = false) {
         g_terminal.dispose()
         g_terminal = null
     }
+    g_replDebugPipename = undefined
 }
 
 async function restartREPL() {
@@ -139,12 +156,32 @@ function parseSessionArgs(name: string) {
     return sanitize(parseVSCodeVariables(name))
 }
 
-// FIXME: refactor this!
+let g_startREPLPromise: Promise<void> = null
+
 export async function startREPL(
     preserveFocus: boolean,
     showTerminal: boolean = true,
     juliaExecutable?: JuliaExecutable
 ) {
+    if (g_startREPLPromise) {
+        // a REPL startup is already in flight; piggyback on it instead of spawning a second REPL
+        await g_startREPLPromise
+        if (showTerminal && g_terminal) {
+            g_terminal.show(preserveFocus)
+        }
+        return
+    }
+
+    g_startREPLPromise = _startREPL(preserveFocus, showTerminal, juliaExecutable)
+    try {
+        await g_startREPLPromise
+    } finally {
+        g_startREPLPromise = null
+    }
+}
+
+// FIXME: refactor this!
+async function _startREPL(preserveFocus: boolean, showTerminal: boolean = true, juliaExecutable?: JuliaExecutable) {
     const config = vscode.workspace.getConfiguration('julia')
     const isPersistentSession = Boolean(config.get('persistentSession.enabled'))
 
@@ -162,6 +199,7 @@ export async function startREPL(
     const terminalConfig = vscode.workspace.getConfiguration('terminal')
     const pipename = generatePipeName(uuidv4(), 'vsc-jl-repl')
     const debugPipename = generatePipeName(uuidv4(), 'vsc-jl-repldbg')
+    g_replDebugPipename = debugPipename
     const startupPath = path.join(g_context.extensionPath, 'scripts', 'terminalserver', 'terminalserver.jl')
     const nthreads = inferJuliaNumThreads()
     const pkgenvpath = await jlpkgenv.getAbsEnvPath()
@@ -176,6 +214,7 @@ export async function startREPL(
         jlarg2.push(`USE_PROGRESS=${config.get('useProgressFrontend')}`)
         jlarg2.push(`ENABLE_SHELL_INTEGRATION=${terminalConfig.get('integrated.shellIntegration.enabled')}`)
         jlarg2.push(`DEBUG_MODE=${Boolean(process.env.DEBUG_MODE)}`)
+        jlarg2.push(`PLOTS_DEFAULT_MIME=${config.get('plots.defaultMimeType')}`)
 
         if (nthreads === 'auto') {
             jlarg2.splice(0, 0, '--threads=auto')
@@ -185,6 +224,7 @@ export async function startREPL(
     }
 
     const env: { [key: string]: string } = {
+        ...getCustomEnvironmentVariables(),
         JULIA_EDITOR: getEditor(),
         JULIA_VSCODE_REPL: isPersistentSession ? null : '1',
     }
@@ -200,7 +240,15 @@ export async function startREPL(
 
     let shellPath: string, shellArgs: string[]
     if (!juliaExecutable) {
-        juliaExecutable = await g_ExecutableFeature.getExecutable(true)
+        try {
+            juliaExecutable = await g_ExecutableFeature.getExecutable(true)
+        } catch (err) {
+            if (err instanceof JuliaNotFoundError) {
+                vscode.window.showErrorMessage('Cannot start the Julia REPL: Julia is not installed.')
+                return
+            }
+            throw err
+        }
     }
 
     const terminalName = makeTerminalName(juliaExecutable)
@@ -312,8 +360,24 @@ export async function startREPL(
         }
     }
 
-    g_terminal.show(preserveFocus)
-    await juliaIsConnectedPromise.wait()
+    const terminal = g_terminal
+    terminal.show(preserveFocus)
+
+    // stop waiting if the terminal is closed before Julia connects (e.g. because the Julia
+    // process failed to start), so that another REPL can be started later
+    let closeListener: vscode.Disposable
+    const terminalClosed = new Promise<void>((resolve) => {
+        closeListener = vscode.window.onDidCloseTerminal((t) => {
+            if (t === terminal) {
+                resolve()
+            }
+        })
+    })
+    try {
+        await Promise.race([juliaIsConnectedPromise.wait(), terminalClosed])
+    } finally {
+        closeListener.dispose()
+    }
 }
 
 function makeTerminalName(juliaExecutable: JuliaExecutable) {
@@ -332,7 +396,16 @@ function makeTerminalName(juliaExecutable: JuliaExecutable) {
 
 async function startREPLWithVersion(channelName?: string) {
     const isInteractive = channelName === undefined
-    const juliaup = await g_ExecutableFeature.getJuliaupExecutable()
+    let juliaup
+    try {
+        juliaup = await g_ExecutableFeature.getJuliaupExecutable()
+    } catch (err) {
+        if (err instanceof JuliaNotFoundError) {
+            vscode.window.showErrorMessage('Please install juliaup to manage multiple versions!')
+            return
+        }
+        throw err
+    }
 
     if (!juliaup) {
         if (isInteractive) {
@@ -343,7 +416,17 @@ async function startREPLWithVersion(channelName?: string) {
         }
     }
 
-    const versions = (await juliaup.installed()).map((c) => {
+    let installedChannels: JuliaupChannel[]
+    try {
+        installedChannels = await juliaup.installed()
+    } catch (err) {
+        if (err instanceof JuliaNotFoundError) {
+            // `installed()` already showed an error message to the user.
+            return
+        }
+        throw err
+    }
+    const versions: (JuliaupChannel & vscode.QuickPickItem)[] = installedChannels.map((c) => {
         return {
             ...c,
             label: c.name,
@@ -390,6 +473,7 @@ function juliaConnector(pipename: string, debugPipename: string, start = false) 
 async function connectREPL() {
     const pipename = generatePipeName(uuidv4(), 'vsc-jl-repl')
     const debugPipename = generatePipeName(uuidv4(), 'vsc-jl-repldbg')
+    g_replDebugPipename = debugPipename
     const juliaIsConnectedPromise = startREPLMsgServer(pipename)
     const connectJuliaCode = juliaConnector(pipename, debugPipename, true)
 
@@ -426,9 +510,9 @@ async function _connectREPL(juliaIsConnectedPromise) {
     }
 }
 
-function disconnectREPL() {
+async function disconnectREPL() {
     if (g_terminal) {
-        vscode.window.showWarningMessage('Cannot disconnect from integrated REPL.')
+        await vscode.window.showWarningMessage('Cannot disconnect from integrated REPL.')
     } else {
         if (isConnected()) {
             g_connection.end()
@@ -469,6 +553,14 @@ interface RunCodeOptions {
 }
 
 const requestTypeReplRunCode = new rpc.RequestType<RunCodeOptions, ReturnResult, void>('repl/runcode')
+
+function replUnavailableResult(): ReturnResult {
+    return {
+        inline: 'REPL unavailable',
+        all: 'The Julia REPL is no longer available.',
+        stackframe: [],
+    }
+}
 
 // interface DebugLaunchParams {
 //     code: string,
@@ -516,7 +608,11 @@ function startREPLMsgServer(pipename: string, juliaExecutable?: JuliaExecutable)
 
     const server = net.createServer((socket: net.Socket) => {
         socket.on('close', (hadError) => {
-            g_connection?.dispose()
+            try {
+                g_connection?.dispose()
+            } catch {
+                // ignore errors during dispose, as we're closing the connection anyway
+            }
             g_connection = undefined
 
             g_onExit.fire(hadError)
@@ -528,11 +624,10 @@ function startREPLMsgServer(pipename: string, juliaExecutable?: JuliaExecutable)
             new rpc.StreamMessageWriter(socket)
         )
 
+        g_connection.onNotification(new rpc.NotificationType('connected'), () => connected.notify())
         g_connection.listen()
 
         g_onInit.fire({ connection: g_connection, juliaExecutable })
-
-        connected.notify()
     })
 
     server.listen(pipename)
@@ -639,11 +734,11 @@ interface InlayHintConfig {
 
 type DisplayTypeUnion = { source: string; items: DiagnosticData[] } | { [key: string]: InlayHintConfig } | string
 
-function isDiagnostic(kind: string, data: DisplayTypeUnion): data is { source: string; items: DiagnosticData[] } {
+function isDiagnostic(kind: string, _data: DisplayTypeUnion): _data is { source: string; items: DiagnosticData[] } {
     return kind === 'application/vnd.julia-vscode.diagnostics'
 }
 
-function isInlayHint(kind: string, data: DisplayTypeUnion): data is { [key: string]: InlayHintConfig } {
+function isInlayHint(kind: string, _data: DisplayTypeUnion): _data is { [key: string]: InlayHintConfig } {
     return kind === 'application/vnd.julia-vscode.inlayHints'
 }
 
@@ -775,18 +870,16 @@ function clearDiagnostics() {
     g_trace_diagnostics.forEach((_, source) => _clearDiagnostic(source))
 }
 
-function clearDiagnosticsByProvider() {
+async function clearDiagnosticsByProvider() {
     const sources = Array(...g_trace_diagnostics.keys())
-    vscode.window
-        .showQuickPick(sources, {
-            // canPickMany: true, // not work nicely with keyboard shortcuts
-            title: 'Select sources of diagnostics to filter them out.',
-        })
-        .then((source) => {
-            if (source) {
-                _clearDiagnostic(source)
-            }
-        })
+    const source = await vscode.window.showQuickPick(sources, {
+        // canPickMany: true, // not work nicely with keyboard shortcuts
+        title: 'Select sources of diagnostics to filter them out.',
+    })
+
+    if (source) {
+        _clearDiagnostic(source)
+    }
 }
 
 function _clearDiagnostic(source: string) {
@@ -820,21 +913,19 @@ function stripMarkdown(code: string) {
 }
 
 async function executeFile(uri?: vscode.Uri | string) {
-    telemetry.traceEvent('command-executeFile')
-
     const editor = vscode.window.activeTextEditor
 
     await startREPL(true, false)
 
     let module = 'Main'
-    let path = ''
-    let code = ''
+    let path: string
+    let code: string
 
     if (uri && !(uri instanceof vscode.Uri)) {
         uri = vscode.Uri.parse(uri)
     }
 
-    let isJmd = false
+    let isJmd: boolean
 
     if (uri && uri instanceof vscode.Uri) {
         path = uri.fsPath
@@ -870,6 +961,7 @@ async function executeFile(uri?: vscode.Uri | string) {
             softscope: false,
         })
     } catch (err) {
+        reportREPLError(err)
         console.log(err)
         vscode.window.showErrorMessage(`Error while executing ${path}.`)
     }
@@ -879,26 +971,42 @@ export async function getBlockRange(params: VersionedTextDocumentPositionParams)
     const zeroPos = new vscode.Position(0, 0)
     const zeroReturn = [zeroPos, zeroPos, params.position]
 
-    try {
-        return (await g_languageClient.sendRequest<vscode.Position[]>('julia/getCurrentBlockRange', params)).map(
-            (pos) => new vscode.Position(pos.line, pos.character)
-        )
-    } catch (err) {
-        if (err.message === 'Language client is not ready yet') {
-            vscode.window.showErrorMessage(err.message)
-        } else {
-            console.error(err)
-            vscode.window.showErrorMessage(
-                'Error while communicating with the LS. Check Output > Julia Language Server for additional information.'
-            )
+    return await g_languageClientFeature.withLanguageClient(
+        async (languageClient) => {
+            try {
+                return (await languageClient.sendRequest<vscode.Position[]>('julia/getCurrentBlockRange', params)).map(
+                    (pos) => new vscode.Position(pos.line, pos.character)
+                )
+            } catch (err) {
+                // The server answers with an error instead of a range when it
+                // does not have this document, or does not have it at the
+                // version these params were built against. Both are ordinary:
+                // it never tracks a `git:` diff view, and an edit reaches it
+                // after the keystroke that triggered the request. There is no
+                // block either way, so fall back to the empty one the caller
+                // already handles rather than report a crash.
+                if (isExpectedDocumentStateError(err)) {
+                    console.warn(err)
+                    return zeroReturn
+                }
+                throw err
+            }
+        },
+        (err) => {
+            if (err.message === 'Language client is not ready yet') {
+                vscode.window.showErrorMessage(err.message)
+            } else {
+                console.error(err)
+                vscode.window.showErrorMessage(
+                    'Error while communicating with the LS. Check Output > Julia Language Server for additional information.'
+                )
+            }
+            return zeroReturn
         }
-        return zeroReturn
-    }
+    )
 }
 
 async function selectJuliaBlock() {
-    telemetry.traceEvent('command-selectCodeBlock')
-
     const editor = vscode.window.activeTextEditor
     const position = editor.document.validatePosition(editor.selection.start)
     const ret_val = await getBlockRange(getVersionedParamsAtPosition(editor.document, position))
@@ -917,8 +1025,6 @@ export function validateMoveAndReveal(editor: vscode.TextEditor, startpos: vscod
 }
 
 async function evaluateBlockOrSelection(shouldMove: boolean = false) {
-    telemetry.traceEvent('command-executeCodeBlockOrSelection')
-
     const editor = vscode.window.activeTextEditor
     if (editor === undefined) {
         return
@@ -931,7 +1037,7 @@ async function evaluateBlockOrSelection(shouldMove: boolean = false) {
     await startREPL(true, false)
 
     for (const selection of selections) {
-        let range: vscode.Range = null
+        let range: vscode.Range
         let nextBlock: vscode.Position = null
         const cursorPos: vscode.Position = editor.document.validatePosition(
             new vscode.Position(selection.start.line, selection.start.character)
@@ -987,8 +1093,6 @@ export async function evaluate(
     text: string,
     module: string
 ): Promise<boolean> {
-    telemetry.traceEvent('command-evaluate')
-
     const section = vscode.workspace.getConfiguration('julia')
     const resultType: string = section.get('execution.resultType')
     const codeInREPL: boolean = section.get('execution.codeInREPL')
@@ -1021,8 +1125,9 @@ export async function evaluate(
             // interrupts killAndDrain the queue, but we still want to display the current item
             if (opts === g_currentEvalItem) {
                 result = await evalPromise
-            } else {
-                r.remove(true)
+            }
+            if (!result) {
+                r?.remove(true)
                 return false
             }
         }
@@ -1042,7 +1147,7 @@ export async function evaluate(
 
         return !isError
     } catch (err) {
-        r.remove(true)
+        r?.remove(true)
         throw err
     }
 }
@@ -1053,6 +1158,9 @@ async function executeCodeCopyPaste(text: string, individualLine: boolean) {
     }
 
     await startREPL(true, true)
+    if (!g_terminal) {
+        return
+    }
 
     let lines = text.split(/\r?\n/)
     lines = lines.filter((line) => line !== '')
@@ -1064,9 +1172,7 @@ async function executeCodeCopyPaste(text: string, individualLine: boolean) {
     }
 }
 
-function executeSelectionCopyPaste() {
-    telemetry.traceEvent('command-executeSelectionCopyPaste')
-
+async function executeSelectionCopyPaste() {
     const editor = vscode.window.activeTextEditor
     if (!editor) {
         return
@@ -1089,7 +1195,7 @@ function executeSelectionCopyPaste() {
             }
         }
     }
-    executeCodeCopyPaste(text, selection.isEmpty)
+    await executeCodeCopyPaste(text, selection.isEmpty)
 }
 
 export async function executeInREPL(
@@ -1122,8 +1228,6 @@ export async function executeInREPL(
 const interrupts = []
 let last_interrupt_index = -1
 async function interrupt() {
-    telemetry.traceEvent('command-interrupt')
-
     g_evalQueue.killAndDrain()
 
     // always send out internal interrupt
@@ -1141,42 +1245,74 @@ async function softInterrupt() {
     try {
         await g_connection.sendNotification('repl/interrupt')
     } catch (err) {
+        reportREPLError(err)
         console.warn(err)
     }
 }
 
-function signalInterrupt() {
-    telemetry.traceEvent('command-signal-interrupt')
-    try {
-        if (process.platform !== 'win32') {
-            g_terminal.processId.then((pid) => process.kill(pid, 'SIGINT'))
-        } else {
-            console.warn('Signal interrupts are not supported on Windows.')
-        }
-    } catch (err) {
-        console.warn(err)
+/**
+ * A failure to signal the REPL process that only says the process is not
+ * there anymore. Escalating to a signal happens after three interrupts in a
+ * second, by which time the REPL may well have gone away on its own, so this
+ * is an expected race rather than a fault to report.
+ */
+export function isExpectedInterruptSignalError(err: unknown): boolean {
+    return (err as NodeJS.ErrnoException)?.code === 'ESRCH'
+}
+
+function reportInterruptSignalError(err: unknown) {
+    if (!isExpectedInterruptSignalError(err)) {
+        telemetry.handleNewCrashReportFromException(err as Error, 'Extension')
     }
+    console.warn(err)
+}
+
+function signalInterrupt() {
+    if (process.platform === 'win32') {
+        console.warn('Signal interrupts are not supported on Windows.')
+        return
+    }
+
+    // The terminal can be gone by the time an interrupt escalates this far: the
+    // user closed it, or `killREPL` ran, while the interrupts that got us here
+    // were being counted. There is then nothing left to signal.
+    const terminal = g_terminal
+    if (!terminal) {
+        return
+    }
+
+    // `process.kill` runs in the `processId` callback, so it throws into the
+    // promise rather than out of this function; both outcomes have to be
+    // handled here or an interrupt of a dead REPL becomes an unhandled
+    // rejection.
+    terminal.processId.then((pid) => {
+        if (pid === undefined) {
+            return
+        }
+        try {
+            process.kill(pid, 'SIGINT')
+        } catch (err) {
+            reportInterruptSignalError(err)
+        }
+    }, reportInterruptSignalError)
 }
 
 // code execution end
 
 async function cdToHere(uri: vscode.Uri) {
-    telemetry.traceEvent('command-cdHere')
-
     const uriPath = await getDirUriFsPath(uri)
     await startREPL(true, false)
     if (uriPath) {
         try {
             await g_connection.sendNotification('repl/cd', { uri: uriPath })
         } catch (err) {
+            reportREPLError(err)
             console.log(err)
         }
     }
 }
 
 async function activateHere(uri: vscode.Uri) {
-    telemetry.traceEvent('command-activateThisEnvironment')
-
     const uriPath = await getDirUriFsPath(uri)
     activatePath(uriPath)
 }
@@ -1186,8 +1322,9 @@ async function activatePath(path: string) {
     if (path) {
         try {
             await g_connection.sendNotification('repl/activateProject', { uri: path })
-            switchEnvToPath(path, true)
+            switchEnvToPath(path)
         } catch (err) {
+            reportREPLError(err)
             console.log(err)
         }
     }
@@ -1204,6 +1341,7 @@ async function activateFromDir(uri: vscode.Uri) {
             }
             activatePath(path.dirname(target))
         } catch (err) {
+            reportREPLError(err)
             console.log(err)
         }
     }
@@ -1256,8 +1394,16 @@ async function linkHandler(link: JuliaTerminalLink) {
         file = path.join(homedir(), file.slice(1))
     } else if (!path.isAbsolute(file)) {
         // Base file
-        const exe = await g_ExecutableFeature.getExecutable()
-        file = path.join(await exe.rootFolder(), file)
+        try {
+            const exe = await g_ExecutableFeature.getExecutable()
+            file = path.join(await exe.rootFolder(), file)
+        } catch (err) {
+            if (err instanceof JuliaNotFoundError) {
+                // Can't resolve a base-file link without Julia; just stop.
+                return
+            }
+            throw err
+        }
     }
     try {
         await openFile(file, line)
@@ -1295,7 +1441,22 @@ function isMarkdownEditor(editor: vscode.TextEditor) {
 let g_currentEvalItem: RunCodeOptions
 async function sendEvalRequest(req: RunCodeOptions) {
     g_currentEvalItem = req
-    const r = await g_connection.sendRequest(requestTypeReplRunCode, req)
+    const connection = g_connection
+    if (!connection) {
+        g_evalQueue.killAndDrain()
+        return replUnavailableResult()
+    }
+
+    let r: ReturnResult
+    try {
+        r = await connection.sendRequest(requestTypeReplRunCode, req)
+    } catch (err) {
+        if (!g_connection) {
+            g_evalQueue.killAndDrain()
+            return replUnavailableResult()
+        }
+        throw err
+    }
 
     if (r.stackframe) {
         g_evalQueue.killAndDrain()
@@ -1313,14 +1474,12 @@ export function activate(
 ) {
     g_context = context
     g_ExecutableFeature = ExecutableFeature
+    g_languageClientFeature = languageClientFeature
 
     g_compiledProvider = compiledProvider
 
     context.subscriptions.push(
         // listeners
-        languageClientFeature.onDidSetLanguageClient((languageClient) => {
-            g_languageClient = languageClient
-        }),
         onInit(
             wrapCrashReporting(({ connection, juliaExecutable }) => {
                 connection.onNotification(notifyTypeDisplay, display)
@@ -1370,13 +1529,14 @@ export function activate(
             clearProgress()
             setContext('julia.isEvaluating', false)
         }),
-        vscode.workspace.onDidChangeConfiguration(async (event) => {
+        onEvent(vscode.workspace.onDidChangeConfiguration, async (event) => {
             if (event.affectsConfiguration('julia.usePlotPane')) {
                 try {
                     await g_connection.sendNotification('repl/togglePlotPane', {
                         enable: vscode.workspace.getConfiguration('julia').get('usePlotPane'),
                     })
                 } catch (err) {
+                    reportREPLError(err)
                     console.warn(err)
                 }
             } else if (event.affectsConfiguration('julia.useProgressFrontend')) {
@@ -1385,6 +1545,7 @@ export function activate(
                         enable: vscode.workspace.getConfiguration('julia').get('useProgressFrontend'),
                     })
                 } catch (err) {
+                    reportREPLError(err)
                     console.warn(err)
                 }
             } else if (event.affectsConfiguration('julia.showRuntimeDiagnostics')) {
@@ -1393,6 +1554,16 @@ export function activate(
                         enable: vscode.workspace.getConfiguration('julia').get('showRuntimeDiagnostics'),
                     })
                 } catch (err) {
+                    reportREPLError(err)
+                    console.warn(err)
+                }
+            } else if (event.affectsConfiguration('julia.plots.defaultMimeType')) {
+                try {
+                    await g_connection.sendNotification('repl/setDefaultPlotMime', {
+                        mime: vscode.workspace.getConfiguration('julia').get('plots.defaultMimeType'),
+                    })
+                } catch (err) {
+                    reportREPLError(err)
                     console.warn(err)
                 }
             } else if (event.affectsConfiguration('julia.inlayHints.runtime.enabled')) {
@@ -1405,18 +1576,19 @@ export function activate(
                         clearInlayHints()
                     }
                 } catch (err) {
+                    reportREPLError(err)
                     console.warn(err)
                 }
             }
         }),
-        vscode.window.onDidChangeActiveTerminal((terminal) => {
+        onEvent(vscode.window.onDidChangeActiveTerminal, (terminal) => {
             if (terminal === g_terminal) {
                 setContext('julia.isActiveREPL', true)
             } else {
                 setContext('julia.isActiveREPL', false)
             }
         }),
-        vscode.window.onDidCloseTerminal((terminal) => {
+        onEvent(vscode.window.onDidCloseTerminal, (terminal) => {
             if (terminal === g_terminal) {
                 g_terminal = null
             }
@@ -1435,17 +1607,20 @@ export function activate(
         registerCommand('language-julia.disconnectREPL', disconnectREPL),
         registerCommand('language-julia.selectBlock', selectJuliaBlock),
         registerCommand('language-julia.executeCodeBlockOrSelection', evaluateBlockOrSelection),
-        registerCommand('language-julia.executeCodeBlockOrSelectionAndMove', () => evaluateBlockOrSelection(true)),
+        registerCommand(
+            'language-julia.executeCodeBlockOrSelectionAndMove',
+            async () => await evaluateBlockOrSelection(true)
+        ),
         registerCommand('language-julia.executeActiveFile', () => executeFile()),
-        registerCommand('language-julia.executeFile', (uri) => executeFile(uri)),
+        registerCommand('language-julia.executeFile', async (uri: string | Uri) => await executeFile(uri)),
         registerCommand('language-julia.interrupt', interrupt),
         registerCommand('language-julia.executeJuliaCodeInREPL', executeSelectionCopyPaste), // copy-paste selection into REPL. doesn't require LS to be started
         registerCommand('language-julia.cdHere', cdToHere),
         registerCommand('language-julia.activateHere', activateHere),
         registerCommand('language-julia.activateFromDir', activateFromDir),
-        registerCommand('language-julia.clearRuntimeDiagnostics', clearDiagnostics),
+        registerCommand('language-julia.clearRuntimeDiagnostics', async () => clearDiagnostics()),
         registerCommand('language-julia.clearRuntimeDiagnosticsByProvider', clearDiagnosticsByProvider),
-        registerCommand('language-julia.clearInlayHints', clearInlayHints)
+        registerCommand('language-julia.clearInlayHints', async () => clearInlayHints())
     )
 
     const terminalConfig = vscode.workspace.getConfiguration('terminal.integrated')
@@ -1492,6 +1667,7 @@ function checkRevise(hasRevise: boolean, juliaExecutable: JuliaExecutable) {
                         const task = new TaskRunnerTerminal(`Install Revise`, shellPath, shellArgs, {
                             echoMessage: false,
                             env: {
+                                ...getCustomEnvironmentVariables(),
                                 JULIA_PKG_PRECOMPILE_AUTO: '0',
                             },
                             onExitMessage(exitCode) {
@@ -1503,7 +1679,7 @@ function checkRevise(hasRevise: boolean, juliaExecutable: JuliaExecutable) {
                             },
                         })
 
-                        task.onDidExitProcess(async (exitCode) => {
+                        onEvent(task.onDidExitProcess, async (exitCode) => {
                             if (exitCode === 0) {
                                 await executeInREPL('using Revise')
                             }

@@ -142,8 +142,8 @@ function set_error_global(errs)
     end
 end
 
-function repl_runcode_request(conn, params::ReplRunCodeRequestParams, token)::ReplRunCodeRequestReturn
-    run_with_backend() do
+function repl_runcode_request(conn, params::ReplRunCodeRequestParams, @nospecialize(token))::ReplRunCodeRequestReturn
+    result = run_with_backend() do
         fix_displays()
 
         source_filename = params.filename
@@ -155,7 +155,7 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, token)::Re
         resolved_mod = try
             module_from_string(mod)
         catch err
-            # maybe trigger error reporting here
+            report_internal_error(err, catch_backtrace())
             Main
         end
 
@@ -165,7 +165,7 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, token)::Re
         try
             JSONRPC.send_notification(conn_endpoint[], "repl/starteval", nothing)
         catch err
-            @debug "Could not send repl/starteval notification."
+            @_debug "Could not send repl/starteval notification."
         end
 
         f = () -> hideprompt() do
@@ -183,7 +183,7 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, token)::Re
                     LineEdit.write_prompt(stdout, mode)
                 catch err
                     print(stdout, prefix, prompt, suffix)
-                    @debug "getting prompt info failed" exception = (err, catch_backtrace())
+                    @_debug "getting prompt info failed" exception = (err, catch_backtrace())
                 end
 
                 for (i, line) in enumerate(eachline(IOBuffer(source_code)))
@@ -236,7 +236,7 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, token)::Re
                     try
                         JSONRPC.send_notification(conn_endpoint[], "repl/finisheval", nothing)
                     catch err
-                        @debug "Could not send repl/finisheval notification."
+                        @_debug "Could not send repl/finisheval notification."
                     end
                 end
 
@@ -283,6 +283,10 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, token)::Re
 
         return PROGRESS_ENABLED[] ? Logging.with_logger(f, VSCodeLogger()) : f()
     end
+
+    # run_with_backend wraps uncaught errors in an EvalError(Stack), so we call
+    # `render` again (which is a no-op if result is already of the right type)
+    return safe_render(result)
 end
 
 # don't inline this so we can find it in the stacktrace
@@ -310,6 +314,7 @@ function safe_render(x)::ReplRunCodeRequestReturn
         )
     end
 end
+safe_render(x::ReplRunCodeRequestReturn) = x
 
 """
     render(x)

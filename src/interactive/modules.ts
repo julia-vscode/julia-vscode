@@ -1,16 +1,16 @@
 import * as vscode from 'vscode'
 import * as rpc from 'vscode-jsonrpc'
-import { ResponseError } from 'vscode-jsonrpc'
-import * as vslc from 'vscode-languageclient/node'
+import { TextDocumentIdentifier } from 'vscode-languageclient/node'
 import { LanguageClientFeature, supportedSchemes } from '../languageClient'
+import { isExpectedDocumentStateError } from '../languageServerErrors'
 import * as telemetry from '../telemetry'
-import { registerCommand, wrapCrashReporting } from '../utils'
+import { onEvent, registerCommand, wrapCrashReportingAsync } from '../utils'
 import { VersionedTextDocumentPositionParams } from './misc'
 import { onExit, onInit } from './repl'
 
 let statusBarItem: vscode.StatusBarItem = null
 let g_connection: rpc.MessageConnection = null
-let g_languageClient: vslc.LanguageClient = null
+let g_languageClientFeature: LanguageClientFeature = null
 let g_currentGetModuleRequestCancelTokenSource: vscode.CancellationTokenSource = null
 
 const manuallySetDocuments = []
@@ -22,14 +22,14 @@ const automaticallyChooseOption = 'Choose Automatically'
 
 export function activate(context: vscode.ExtensionContext, languageClientFeature: LanguageClientFeature) {
     context.subscriptions.push(
-        vscode.window.onDidChangeActiveTextEditor((ed) => {
+        onEvent(vscode.window.onDidChangeActiveTextEditor, (ed) => {
             cancelCurrentGetModuleRequest()
             g_currentGetModuleRequestCancelTokenSource = new vscode.CancellationTokenSource()
             updateStatusBarItem(ed, g_currentGetModuleRequestCancelTokenSource.token)
         })
     )
     context.subscriptions.push(
-        vscode.window.onDidChangeTextEditorSelection((changeEvent) => {
+        onEvent(vscode.window.onDidChangeTextEditorSelection, (changeEvent) => {
             cancelCurrentGetModuleRequest()
             g_currentGetModuleRequestCancelTokenSource = new vscode.CancellationTokenSource()
             updateModuleForSelectionEvent(changeEvent, g_currentGetModuleRequestCancelTokenSource.token)
@@ -37,11 +37,7 @@ export function activate(context: vscode.ExtensionContext, languageClientFeature
     )
     context.subscriptions.push(registerCommand('language-julia.chooseModule', chooseModule))
 
-    context.subscriptions.push(
-        languageClientFeature.onDidSetLanguageClient((languageClient) => {
-            g_languageClient = languageClient
-        })
-    )
+    g_languageClientFeature = languageClientFeature
 
     // NOTE:
     // set module status bar item just right of language mode selector
@@ -52,9 +48,9 @@ export function activate(context: vscode.ExtensionContext, languageClientFeature
     statusBarItem.tooltip = 'Choose Current Module'
 
     onInit(
-        wrapCrashReporting(({ connection: conn }) => {
+        wrapCrashReportingAsync(async ({ connection: conn }) => {
             g_connection = conn
-            updateStatusBarItem()
+            await updateStatusBarItem()
         })
     )
     onExit(() => {
@@ -107,34 +103,35 @@ export async function getModuleForEditor(
         }
     }
 
-    const languageClient = g_languageClient
-
-    if (!languageClient || !languageClient.isRunning()) {
-        return { module: 'Main' }
-    }
-
     const params: VersionedTextDocumentPositionParams = {
-        textDocument: vslc.TextDocumentIdentifier.create(document.uri.toString()),
+        textDocument: TextDocumentIdentifier.create(document.uri.toString()),
         version: document.version,
         position: position,
     }
 
-    if (token === undefined || !token.isCancellationRequested) {
-        try {
-            return { module: await languageClient.sendRequest<string>('julia/getModuleAt', params) }
-        } catch (err) {
-            if ((err as ResponseError).code && err.code === rpc.ErrorCodes.ConnectionInactive) {
-                return { module: 'Main' }
-            } else if ((err as ResponseError).code && err.code === -33101) {
-                // This is a version out of sync situation
-                return { module: 'Main' }
-            } else {
-                throw err
-            }
-        }
-    } else {
+    if (token !== undefined && token.isCancellationRequested) {
         return { module: 'Main' }
     }
+
+    return await g_languageClientFeature.withLanguageClient(
+        async (languageClient) => {
+            try {
+                return { module: await languageClient.sendRequest<string>('julia/getModuleAt', params) }
+            } catch (err) {
+                // The server does not have this document, or does not have it
+                // at the version these params were built against. Both are
+                // benign: fall back to `Main`, the same answer as for a
+                // document the module cannot be determined for.
+                if (isExpectedDocumentStateError(err)) {
+                    return { module: 'Main' }
+                }
+                throw err
+            }
+        },
+        (_err) => {
+            return { module: 'Main' }
+        }
+    )
 }
 
 function isJuliaEditor(editor: vscode.TextEditor = vscode.window.activeTextEditor) {
@@ -190,7 +187,7 @@ async function isModuleLoaded(mod: string) {
 }
 
 async function chooseModule() {
-    let possibleModules: string[] = []
+    let possibleModules: string[]
     try {
         possibleModules = await g_connection.sendRequest(requestTypeGetModules, null)
     } catch (err) {
@@ -236,7 +233,7 @@ async function chooseModule() {
         }),
     ]
 
-    qp.onDidTriggerItemButton((ev) => {
+    onEvent(qp.onDidTriggerItemButton, (ev) => {
         if (ev.item.label === automaticallyChooseOption) {
             vscode.workspace.getConfiguration('julia.execution').update('module', undefined, true)
         } else {
@@ -245,7 +242,7 @@ async function chooseModule() {
         qp.dispose()
     })
 
-    qp.onDidAccept(() => {
+    onEvent(qp.onDidAccept, () => {
         const selected = qp.selectedItems[0]
 
         if (!selected) {
@@ -267,7 +264,7 @@ async function chooseModule() {
         qp.dispose()
     })
 
-    qp.onDidHide(() => {
+    onEvent(qp.onDidHide, () => {
         qp.dispose()
     })
 

@@ -1,10 +1,10 @@
 import * as semver from 'semver'
 import * as vscode from 'vscode'
 import { NotebookNode, WorkspaceFeature } from '../interactive/workspace'
-import { JuliaExecutable, ExecutableFeature } from '../executables'
-import { registerCommand } from '../utils'
+import { JuliaExecutable, ExecutableFeature, JuliaNotFoundError } from '../executables'
+import { onEvent, registerCommand } from '../utils'
 import { JuliaKernel } from './notebookKernel'
-import isEqual from 'lodash.isequal'
+import { isDeepStrictEqual } from 'node:util'
 import { DebugConfigTreeProvider } from '../debugger/debugConfig'
 
 const JupyterNotebookViewType = 'jupyter-notebook'
@@ -49,13 +49,26 @@ export class JuliaNotebookFeature {
         private workspaceFeature: WorkspaceFeature,
         private compiledProvider: DebugConfigTreeProvider
     ) {
-        vscode.workspace.onDidOpenNotebookDocument(this.onDidOpenNotebookDocument, this, this.disposables)
-        vscode.window.onDidChangeActiveNotebookEditor(this.init, this, this.disposables)
-        vscode.window.onDidChangeVisibleNotebookEditors(this.init, this, this.disposables)
+        onEvent(
+            vscode.workspace.onDidOpenNotebookDocument,
+            this.onDidOpenNotebookDocument.bind(this),
+            this,
+            this.disposables
+        )
+        onEvent(vscode.window.onDidChangeActiveNotebookEditor, this.init.bind(this), this, this.disposables)
+        onEvent(vscode.window.onDidChangeVisibleNotebookEditors, this.init.bind(this), this, this.disposables)
 
         context.subscriptions.push(
-            registerCommand('language-julia.stopKernel', (node) => this.stopKernel(node)),
-            registerCommand('language-julia.restartKernel', (node) => this.restartKernel(node)),
+            registerCommand(
+                'language-julia.stopKernel',
+                async (node: NotebookNode | { notebookEditor: { notebookUri: vscode.Uri } }) =>
+                    await this.stopKernel(node)
+            ),
+            registerCommand(
+                'language-julia.restartKernel',
+                async (node: NotebookNode | { notebookEditor: { notebookUri: vscode.Uri } }) =>
+                    await this.restartKernel(node)
+            ),
             // vscode.commands.registerCommand('language-julia.toggleDebugging', () => {
             //     if (vscode.window.activeNotebookEditor) {
             //         const { notebook: notebookDocument } = vscode.window.activeNotebookEditor;
@@ -73,6 +86,9 @@ export class JuliaNotebookFeature {
                 async (cell: vscode.NotebookCell | undefined) => {
                     if (cell) {
                         const kernel = this.kernels.get(cell.notebook)
+                        if (!kernel) {
+                            return
+                        }
                         if (!kernel.activeDebugSession) {
                             await kernel.toggleDebugging()
                             kernel.stopDebugSessionAfterExecution = true
@@ -87,14 +103,14 @@ export class JuliaNotebookFeature {
             )
         )
 
-        vscode.debug.onDidStartDebugSession((session: vscode.DebugSession) => {
+        onEvent(vscode.debug.onDidStartDebugSession, (session: vscode.DebugSession) => {
             if (session.configuration.pipename && this.debugPipenameToKernel.has(session.configuration.pipename)) {
                 const kernel = this.getKernelByDebugPipename(session.configuration.pipename)
                 kernel.activeDebugSession = session
             }
         })
 
-        vscode.debug.onDidTerminateDebugSession((session: vscode.DebugSession) => {
+        onEvent(vscode.debug.onDidTerminateDebugSession, (session: vscode.DebugSession) => {
             if (session.configuration.pipename && this.debugPipenameToKernel.has(session.configuration.pipename)) {
                 const kernel = this.debugPipenameToKernel.get(session.configuration.pipename)
                 kernel.activeDebugSession = null
@@ -115,7 +131,18 @@ export class JuliaNotebookFeature {
         console.log('initalizing notebook feature')
         this._outputChannel = vscode.window.createOutputChannel('Julia Notebook Kernels')
 
-        const juliaVersions = await this.juliaExecutableFeature.getExecutables()
+        let juliaVersions
+        try {
+            juliaVersions = await this.juliaExecutableFeature.getExecutables()
+        } catch (err) {
+            if (err instanceof JuliaNotFoundError) {
+                // No Julia available; skip controller registration. The user has already been
+                // informed by `ExecutableFeature`. We will retry on the next init trigger.
+                this.initialized = false
+                return
+            }
+            throw err
+        }
 
         for (const juliaVersion of juliaVersions) {
             const ver = juliaVersion.getVersion()
@@ -131,7 +158,7 @@ export class JuliaNotebookFeature {
             controller.supportsExecutionOrder = true
             controller.description = 'Julia VS Code extension'
             controller.detail = juliaVersion.command
-            controller.onDidChangeSelectedNotebooks((e) => {
+            onEvent(controller.onDidChangeSelectedNotebooks, (e) => {
                 if (e.selected && e.notebook) {
                     e.notebook
                         .getCells()
@@ -141,7 +168,8 @@ export class JuliaNotebookFeature {
             })
             controller.executeHandler = this.executeCells.bind(this)
             controller.interruptHandler = this.interrupt.bind(this)
-            controller.onDidChangeSelectedNotebooks(
+            onEvent(
+                controller.onDidChangeSelectedNotebooks,
                 ({ notebook, selected }) => {
                     // If we select our controller, then update the notebook metadata with the kernel information.
                     if (!selected) {
@@ -165,14 +193,29 @@ export class JuliaNotebookFeature {
         }
 
         // Get metadata from notebook (to get an hint of what version of julia is used)
-        const version = this.getNotebookLanguageVersion(e)
+        // A notebook that was never run, or that was written by something that does not
+        // record a Julia version, has no version here, and `semver.parse` returns null for
+        // it. There is then nothing to match a controller against, so the affinity is left
+        // as it is rather than dereferencing that null.
+        const version = semver.parse(this.getNotebookLanguageVersion(e))
+        if (version === null) {
+            return
+        }
 
         // Find all controllers where the Julia version matches the Julia version in the
         // notebook exactly. If there are multiple controllers, put official release first,
         // and prefer x64 builds
         const perfectMatchVersions = Array.from(this._controllers.entries())
-            .filter(([, juliaExec]) => juliaExec.getVersion().toString() === semver.parse(version).toString())
+            .filter(([, juliaExec]) => juliaExec.getVersion().toString() === version.toString())
             .sort(([, a], [, b]) => {
+                if (!a.juliaupChannel && !b.juliaupChannel) {
+                    return 0
+                } else if (!a.juliaupChannel) {
+                    return 1
+                } else if (!b.juliaupChannel) {
+                    return -1
+                }
+
                 if (a.juliaupChannel.arch !== b.juliaupChannel.arch) {
                     // we give preference to x64 builds
                     if (a.juliaupChannel.arch === 'x64') {
@@ -207,14 +250,19 @@ export class JuliaNotebookFeature {
             const minorMatchVersions = Array.from(this._controllers.entries())
                 .filter(([, juliaExec]) => {
                     const v1 = juliaExec.getVersion()
-                    const v2 = semver.parse(version)
-                    return v1.major === v2.major && v1.minor === v2.minor
+                    return v1.major === version.major && v1.minor === version.minor
                 })
                 .sort(([, a], [, b]) => {
                     const aVer = a.getVersion()
                     const bVer = b.getVersion()
                     if (aVer.patch !== bVer.patch) {
                         return b.getVersion().patch - a.getVersion().patch
+                    } else if (!a.juliaupChannel && !b.juliaupChannel) {
+                        return 0
+                    } else if (!a.juliaupChannel) {
+                        return 1
+                    } else if (!b.juliaupChannel) {
+                        return -1
                     } else if (a.juliaupChannel.arch !== b.juliaupChannel.arch) {
                         //  we give preference to x64 builds
                         if (a.juliaupChannel.arch === 'x64') {
@@ -301,7 +349,7 @@ export class JuliaNotebookFeature {
             },
         }
 
-        if (!isEqual(getNotebookMetadata(notebook), metadata)) {
+        if (!isDeepStrictEqual(getNotebookMetadata(notebook), metadata)) {
             const edit = new vscode.WorkspaceEdit()
             edit.set(notebook.uri, [
                 vscode.NotebookEdit.updateNotebookMetadata({

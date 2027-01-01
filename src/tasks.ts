@@ -2,9 +2,9 @@ import * as fs from 'async-file'
 import * as path from 'path'
 import * as vscode from 'vscode'
 import * as jlpkgenv from './jlpkgenv'
-import { ExecutableFeature } from './executables'
-import * as telemetry from './telemetry'
-import { inferJuliaNumThreads } from './utils'
+import { ExecutableFeature, JuliaNotFoundError } from './executables'
+import { getCustomEnvironmentVariables, inferJuliaNumThreads } from './utils'
+import { handleNewCrashReportFromException } from './telemetry'
 
 class JuliaTaskProvider {
     constructor(
@@ -29,7 +29,6 @@ class JuliaTaskProvider {
     }
 
     async provideJuliaTasksForFolder(folder: vscode.WorkspaceFolder) {
-        telemetry.traceEvent('task-provide')
         const emptyTasks: vscode.Task[] = []
 
         if (folder.uri.scheme !== 'file') {
@@ -53,7 +52,7 @@ class JuliaTaskProvider {
                     `using Pkg; Pkg.test("${folder.name}")`,
                 ]
 
-                const env = {}
+                const env = { ...getCustomEnvironmentVariables() }
 
                 if (nthreads === 'auto') {
                     jlargs.splice(1, 0, '--threads=auto')
@@ -129,13 +128,17 @@ class JuliaTaskProvider {
                     folder,
                     `Run build`,
                     'Julia',
-                    new vscode.ProcessExecution(juliaExecutable.command, [
-                        ...juliaExecutable.args,
-                        '--color=yes',
-                        `--project=${pkgenvpath}`,
-                        '-e',
-                        `using Pkg; Pkg.build("${folder.name}")`,
-                    ]),
+                    new vscode.ProcessExecution(
+                        juliaExecutable.command,
+                        [
+                            ...juliaExecutable.args,
+                            '--color=yes',
+                            `--project=${pkgenvpath}`,
+                            '-e',
+                            `using Pkg; Pkg.build("${folder.name}")`,
+                        ],
+                        { env: { ...getCustomEnvironmentVariables() } }
+                    ),
                     ''
                 )
                 buildTask.group = vscode.TaskGroup.Build
@@ -157,14 +160,18 @@ class JuliaTaskProvider {
                     folder,
                     `Run benchmark`,
                     'Julia',
-                    new vscode.ProcessExecution(juliaExecutable.command, [
-                        ...juliaExecutable.args,
-                        '--color=yes',
-                        `--project=${pkgenvpath}`,
-                        '-e',
-                        'using PkgBenchmark; benchmarkpkg(Base.ARGS[1], resultfile="benchmark/results.json")',
-                        folder.name,
-                    ]),
+                    new vscode.ProcessExecution(
+                        juliaExecutable.command,
+                        [
+                            ...juliaExecutable.args,
+                            '--color=yes',
+                            `--project=${pkgenvpath}`,
+                            '-e',
+                            'using PkgBenchmark; benchmarkpkg(Base.ARGS[1], resultfile="benchmark/results.json")',
+                            folder.name,
+                        ],
+                        { env: { ...getCustomEnvironmentVariables() } }
+                    ),
                     ''
                 )
                 benchmarkTask.presentationOptions = {
@@ -195,7 +202,7 @@ class JuliaTaskProvider {
                             path.join(rootPath, 'docs', 'make.jl'),
                             path.join(rootPath, 'docs', 'build', 'index.html'),
                         ],
-                        { cwd: rootPath }
+                        { cwd: rootPath, env: { ...getCustomEnvironmentVariables() } }
                     ),
                     ''
                 )
@@ -210,9 +217,16 @@ class JuliaTaskProvider {
             }
 
             return result
-        } catch {
-            // TODO Let things crash and go to crash reporting
-            return emptyTasks
+        } catch (err) {
+            if (err instanceof JuliaNotFoundError) {
+                // Without Julia there are no tasks to offer; the user has already
+                // been notified by `ExecutableFeature`.
+                return emptyTasks
+            }
+            // VS Code discards a rejected `provideTasks` promise, so report the
+            // failure before rethrowing.
+            handleNewCrashReportFromException(err, 'Extension')
+            throw err
         }
     }
 

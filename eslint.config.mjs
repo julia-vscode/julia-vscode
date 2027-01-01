@@ -5,7 +5,7 @@ import eslintConfigPrettier from 'eslint-config-prettier/flat'
 
 export default defineConfig(
     {
-        ignores: ['out/', 'libs/', 'dist/', '.vscode-test/', 'scripts/'],
+        ignores: ['out/', 'libs/', 'dist/', '.vscode-test/', 'scripts/', 'esbuild.mjs'],
     },
     eslint.configs.recommended,
     tseslint.configs.recommended,
@@ -18,6 +18,18 @@ export default defineConfig(
             'no-throw-literal': 'warn',
             'prefer-const': 'warn',
             'no-var': 'warn',
+            '@typescript-eslint/no-unused-vars': [
+                'error',
+                {
+                    args: 'all',
+                    argsIgnorePattern: '^_',
+                    caughtErrors: 'all',
+                    caughtErrorsIgnorePattern: '^_',
+                    destructuredArrayIgnorePattern: '^_',
+                    varsIgnorePattern: '^_',
+                    ignoreRestSiblings: true,
+                },
+            ],
         },
     }
 )

@@ -2,8 +2,8 @@ import * as fs from 'fs/promises'
 import { homedir } from 'os'
 import * as path from 'path'
 import * as vscode from 'vscode'
-import * as telemetry from '../telemetry'
-import { registerCommand, setContext } from '../utils'
+import { onEvent, registerCommand, setContext } from '../utils'
+import { handleNewCrashReportFromException } from '../telemetry'
 import { displayTable } from './tables'
 import { JuliaKernel } from '../notebook/notebookKernel'
 
@@ -22,16 +22,19 @@ export function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(
         registerCommand('language-julia.save-plot', requestExportPlot),
-        registerCommand('language-julia.show-plotpane', showPlotPane),
+        registerCommand('language-julia.show-plotpane', async () => showPlotPane()),
         registerCommand('language-julia.plotpane-enable', enablePlotPane),
         registerCommand('language-julia.plotpane-disable', disablePlotPane),
-        registerCommand('language-julia.plotpane-previous', plotPanePrev),
-        registerCommand('language-julia.plotpane-next', plotPaneNext),
-        registerCommand('language-julia.plotpane-first', plotPaneFirst),
-        registerCommand('language-julia.plotpane-last', plotPaneLast),
-        registerCommand('language-julia.plotpane-delete', plotPaneDel),
-        registerCommand('language-julia.plotpane-delete-all', plotPaneDelAll),
-        registerCommand('language-julia.show-plot-navigator', () => g_plotNavigatorProvider.showPlotNavigator()),
+        registerCommand('language-julia.plotpane-previous', async () => plotPanePrev()),
+        registerCommand('language-julia.plotpane-next', async () => plotPaneNext()),
+        registerCommand('language-julia.plotpane-first', async () => plotPaneFirst()),
+        registerCommand('language-julia.plotpane-last', async () => plotPaneLast()),
+        registerCommand('language-julia.plotpane-delete', async () => plotPaneDel()),
+        registerCommand('language-julia.plotpane-delete-all', async () => plotPaneDelAll()),
+        registerCommand(
+            'language-julia.show-plot-navigator',
+            async () => await g_plotNavigatorProvider.showPlotNavigator()
+        ),
         vscode.window.registerWebviewViewProvider('julia-plot-navigator', g_plotNavigatorProvider)
     )
 }
@@ -60,7 +63,7 @@ class PlotNavigatorProvider implements vscode.WebviewViewProvider {
             enableCommandUris: true,
         }
 
-        view.webview.onDidReceiveMessage((msg) => {
+        onEvent(view.webview.onDidReceiveMessage, (msg) => {
             // msg.type could be used to determine messages
             switch (msg.type) {
                 case 'toPlot': // switch current plot to plot at index (msg.value)
@@ -245,7 +248,6 @@ function plotPanelOnMessage(msg) {
 }
 
 export function showPlotPane(lazy = false) {
-    telemetry.traceEvent('command-showplotpane')
     const plotTitle = makeTitle()
 
     if (!g_plotPanel) {
@@ -265,7 +267,7 @@ export function showPlotPane(lazy = false) {
             }
         )
 
-        const viewStateListener = g_plotPanel.onDidChangeViewState(({ webviewPanel }) => {
+        const viewStateListener = onEvent(g_plotPanel.onDidChangeViewState, ({ webviewPanel }) => {
             g_context.globalState.update('juliaPlotPanelViewColumn', webviewPanel.viewColumn)
             setContext(c_juliaPlotPanelActiveContextKey, webviewPanel.active)
         })
@@ -273,13 +275,14 @@ export function showPlotPane(lazy = false) {
         g_plotPanel.webview.html = getPlotPaneContent(g_plotPanel.webview)
         setContext(c_juliaPlotPanelActiveContextKey, true)
 
-        const configListener = vscode.workspace.onDidChangeConfiguration((config) => {
+        const configListener = onEvent(vscode.workspace.onDidChangeConfiguration, (config) => {
             if (config.affectsConfiguration('julia') && g_plotPanel) {
                 g_plotPanel.title = makeTitle()
             }
         })
         // Reset when the current panel is closed
-        g_plotPanel.onDidDispose(
+        onEvent(
+            g_plotPanel.onDidDispose,
             () => {
                 configListener.dispose()
                 viewStateListener.dispose()
@@ -290,7 +293,7 @@ export function showPlotPane(lazy = false) {
             g_context.subscriptions
         )
 
-        g_plotPanel.webview.onDidReceiveMessage(plotPanelOnMessage)
+        onEvent(g_plotPanel.webview.onDidReceiveMessage, plotPanelOnMessage)
         if (!g_plotPanel.visible) {
             g_plotPanel.reveal(g_plotPanel.viewColumn, true)
         }
@@ -313,14 +316,14 @@ function makeTitle() {
     return plotTitle
 }
 
-function enablePlotPane() {
+async function enablePlotPane() {
     const conf = vscode.workspace.getConfiguration('julia')
-    conf.update('usePlotPane', true, vscode.ConfigurationTarget.Global)
+    await conf.update('usePlotPane', true, vscode.ConfigurationTarget.Global)
 }
 
-function disablePlotPane() {
+async function disablePlotPane() {
     const conf = vscode.workspace.getConfiguration('julia')
-    conf.update('usePlotPane', false, vscode.ConfigurationTarget.Global)
+    await conf.update('usePlotPane', false, vscode.ConfigurationTarget.Global)
 }
 
 function updatePlotPane(lazy = false) {
@@ -328,8 +331,6 @@ function updatePlotPane(lazy = false) {
 }
 
 export function plotPanePrev() {
-    telemetry.traceEvent('command-plotpaneprevious')
-
     if (g_currentPlotIndex > 0) {
         g_currentPlotIndex = g_currentPlotIndex - 1
         updatePlotPane()
@@ -337,8 +338,6 @@ export function plotPanePrev() {
 }
 
 export function plotPaneNext() {
-    telemetry.traceEvent('command-plotpanenext')
-
     if (g_currentPlotIndex < g_plots.length - 1) {
         g_currentPlotIndex = g_currentPlotIndex + 1
         updatePlotPane()
@@ -346,8 +345,6 @@ export function plotPaneNext() {
 }
 
 export function plotPaneFirst() {
-    telemetry.traceEvent('command-plotpanefirst')
-
     if (g_plots.length > 0) {
         g_currentPlotIndex = 0
         updatePlotPane()
@@ -355,7 +352,6 @@ export function plotPaneFirst() {
 }
 
 export function plotPaneLast() {
-    telemetry.traceEvent('command-plotpanelast')
     if (g_plots.length > 0) {
         g_currentPlotIndex = g_plots.length - 1
         updatePlotPane()
@@ -363,7 +359,6 @@ export function plotPaneLast() {
 }
 
 export function plotPaneDel() {
-    telemetry.traceEvent('command-plotpanedelete')
     if (g_plots.length > 0) {
         g_plotNavigatorProvider?.setPlotsInfo((plotsInfo) => {
             plotsInfo.splice(g_currentPlotIndex, 1)
@@ -384,7 +379,6 @@ export function plotPaneDel() {
 }
 
 export function plotPaneDelAll() {
-    telemetry.traceEvent('command-plotpanedeleteall')
     g_plotNavigatorProvider?.setPlotsInfo(() => [])
     g_plot_id_map.clear()
     if (g_plots.length > 0) {
@@ -914,7 +908,8 @@ function displayCustom(payload, id, title?: string) {
 
     panel.webview.html = payload
     // Reset when the current panel is closed
-    panel.onDidDispose(
+    onEvent(
+        panel.onDidDispose,
         () => {
             CUSTOM_PANELS.delete(id)
         },
@@ -930,8 +925,8 @@ function displayCustom(payload, id, title?: string) {
 /**
  * Send export request(message) to the plot pane.
  */
-function requestExportPlot() {
-    g_plotPanel.webview.postMessage({
+async function requestExportPlot() {
+    await g_plotPanel.webview.postMessage({
         type: 'requestSavePlot',
         body: { index: g_currentPlotIndex },
     })
@@ -1016,6 +1011,11 @@ async function _writePlotFile(fileName: string, data: FileLike) {
             }
         })
     } catch (e) {
+        // Filesystem problems (permissions, disk full, vanished path) are the
+        // user's environment; anything else is an extension bug.
+        if (typeof (e as NodeJS.ErrnoException)?.code !== 'string') {
+            handleNewCrashReportFromException(e, 'Extension')
+        }
         console.error(e)
         vscode.window.showWarningMessage('Failed to save plot.')
     }

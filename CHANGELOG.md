@@ -8,6 +8,562 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added
 - Added a `Contents` outline provider based on Markdown-style headers in cell delimiters, configurable via `julia.outline.contents.enabled`.
 
+### Changed
+- The extension no longer sends the Application Insights SDK's automatic heartbeat. The SDK sent a `HeartbeatState` metric every 15 minutes from every running copy of the extension; we never used it, and it made up nearly all of the telemetry data we were paying to store ([#4281](https://github.com/julia-vscode/julia-vscode/pull/4281)).
+
+### Fixed
+- Fix issue where `CodeLens` buttons would execute cells based on the position of the cursor, rather than what button was clicked.
+- The language server no longer crashes on its first request with 32-bit Julia. The JSON-RPC layer kept the ids of incoming requests in a table whose integer type is 32 bits wide on 32-bit Julia, while the ids it reads from a message are always 64-bit integers, so storing the first id failed and the connection was dropped. The language server could not be used on 32-bit Julia at all ([julia-vscode/JSONRPC.jl#127](https://github.com/julia-vscode/JSONRPC.jl/pull/127)).
+- A file that assigns a variable by indexing with a name defined only later in the same scope, such as `i = p[i]` or `a = x[b]; b = y[a]`, no longer crashes the language server. Working out whether the index was a number led back to the variable being assigned, and the language server kept going round that loop until it ran out of stack ([julia-vscode/JuliaWorkspaces.jl#357](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/357)).
+- A Julia installation that is missing part of its standard library, usually after an interrupted download or install, no longer produces a language server crash report. Such an installation cannot load the language server or the test item controller at all, and neither said why: both now report that the installation is incomplete, name the missing library and where Julia expected it, and ask for Julia to be reinstalled. A missing package that the extension ships itself is still reported as a crash, since that would be a packaging fault on our side ([#4255](https://github.com/julia-vscode/julia-vscode/pull/4255)).
+- A language server or test item controller that is stopped by a Ctrl-C from outside the extension is no longer filed as a crash report. Julia ends with exit code 130 on Windows and with `SIGINT` elsewhere when an interrupt reaches it; the extension never sends one, but the language server shares a console with other programs, and a Ctrl-C any of them broadcasts reaches it too. Such an exit carries no error and no stack, so there is nothing in it to fix. It is still written to the output channel and counted in telemetry, and the language server is restarted as before ([#4254](https://github.com/julia-vscode/julia-vscode/pull/4254)).
+- Precompiling the language server no longer prints "Waiting for background task / IO / timer to finish", and no longer waits on a helper process. While precompiling, the language server checked its indexing environment ahead of time, and that check launched a separate Julia process, which precompiled the whole indexing environment if it was not built yet. Precompilation had to wait for that process, and it saved the check's answer into its cache, so later sessions did not check the indexing environment again ([julia-vscode/JuliaWorkspaces.jl#358](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/358)).
+- When the language server runs out of memory while Julia is compiling code, the extension now says so. Julia's compiler, LLVM, prints `LLVM ERROR: out of memory` when it cannot allocate memory and then ends the process. Depending on the platform and Julia version, that shows up as exit code 0x20474343 or 3 on Windows, or as `SIGABRT` elsewhere. Until now this was filed as a generic crash report and the user was not told the cause. It now shows the same "ran out of memory" message as an out-of-memory kill, and is reported separately with the machine's memory figures. The language server is restarted as before ([#4259](https://github.com/julia-vscode/julia-vscode/pull/4259)).
+- A full disk no longer produces an extension crash report when the extension starts. At startup the extension opens a pipe that the language server, the REPL, the debugger and the test processes use to send their crash reports. On Linux and macOS that pipe is a file in the temp directory, so a full disk can stop it from being created, and nothing handled that failure. The extension now carries on without crash reports from the Julia processes for that session, writes the reason to its log and counts the failure in telemetry. The Julia processes behave as before when they fail; only their crash report is lost ([#4262](https://github.com/julia-vscode/julia-vscode/pull/4262)).
+- The extension no longer says the language server ran out of memory when it was the language client that stopped it. Two seconds after the language client shuts the server down, it kills the server with `SIGKILL` on Linux and macOS if the server has not exited yet. The extension took that kill for the operating system's out-of-memory killer, reported it as one and told the user the server had run out of memory. This happened when the language server was restarted while busy, when the connection to it failed, and when it crashed while starting. A kill after a restart is now expected and silent. A kill after the client shut the server down on its own is written to the output channel and counted in telemetry. If the server was still sending a crash report of its own when it was killed, that crash is now reported by the extension instead of being lost ([#4266](https://github.com/julia-vscode/julia-vscode/pull/4266)).
+
+## [1.249.0] - 2026-09-26
+### Fixed
+- Asking for completions inside a file path string with the cursor anywhere but its end no longer crashes the language server, and no longer replaces the wrong part of the path. Completion looked at the last component of the whole string rather than the text before the cursor, so the text it replaced was the wrong length, and near the top of a file it started before the file did. It now completes what is typed before the cursor, and offers no file names once the cursor is past the closing quote ([julia-vscode/JuliaWorkspaces.jl#351](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/351)).
+
+## [1.248.0] - 2026-09-26
+### Fixed
+- The debugger works again on Julia 1.9 and older. It always loaded the current CodeTracking, which requires Julia 1.10, so on Julia 1.0 and 1.1 the debugger failed to precompile and on 1.2–1.9 it was paired with an incompatible JuliaInterpreter. It now picks the CodeTracking version that matches the running Julia, as the REPL integration already did.
+
+## [1.247.0] - 2026-09-25
+### Changed
+- Indexing processes no longer precompile the packages they index. Loading a package is enough to read its symbols, and precompiling fanned out one worker per core underneath each indexing process, so indexing a large environment now uses far less CPU and memory ([JuliaWorkspaces.jl#339](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/339), [JuliaWorkspaces.jl#340](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/340)).
+- Running a full garbage collection between test items is now opt-in. It made test runs slower without reducing memory use ([TestItemControllers.jl#121](https://github.com/julia-testitems/TestItemControllers.jl/pull/121), [TestItemControllers.jl#122](https://github.com/julia-testitems/TestItemControllers.jl/pull/122), [TestItemControllers.jl#123](https://github.com/julia-testitems/TestItemControllers.jl/pull/123)).
+- Updated to Runic v1.11
+
+### Fixed
+- Packages are indexed again when the language server's indexing process runs on Julia 1.8 or older. The symbol indexing code, which that process shares with the language server, had started enumerating module bindings through a function that only exists from Julia 1.9 and with keyword syntax that does not parse before 1.5, so every indexing run on an older Julia failed and those packages got no symbol information. Checking the older versions turned up more of the same — functions newer than the oldest supported Julia, a 1.0 manifest format the indexer did not understand, and on 1.0 and 1.1 a package's own `Base.show` and similar overloads going missing from its cache — which are fixed too, and a CI job now indexes Base on Julia 1.0, 1.1, 1.3, 1.6 and 1.8 ([julia-vscode/JuliaWorkspaces.jl#348](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/348)).
+- Pressing Step Into just as the debugged code finishes no longer produces a crash report. The debugger confirms a step before it takes it, and only tells VS Code that the code has run to its end once the step is done. VS Code sends Step Into whatever state the debugger is in, and asks for the variables of the place it last stopped at, so both kinds of request could reach the debugger after the code being debugged was gone. The debugger now answers them with an error instead of failing ([julia-vscode/DebugAdapter.jl#136](https://github.com/julia-vscode/DebugAdapter.jl/pull/136)).
+- Debugging code that fails to load partway through, most often because it uses a macro it never imported (`L"..."` without `using LaTeXStrings`), no longer produces a crash report. The debugger expands macros one top-level expression at a time as it reaches each one, so such a failure arrived after the file had parsed fine, and nothing caught it: the user got a crash report instead of the error `include` would have shown them. The error now appears in the debug console, with the same message and location, and the run ends as if the code had finished ([julia-vscode/DebugAdapter.jl#137](https://github.com/julia-vscode/DebugAdapter.jl/pull/137)).
+- Breakpoints added or removed while the debugger is paused now take effect when execution continues. Previously a breakpoint added while paused was never hit, and one removed while paused kept firing ([DebugAdapter.jl#138](https://github.com/julia-vscode/DebugAdapter.jl/pull/138)).
+- Two modules that import the same name from each other (`using ..B: f` in one and `using ..A: f` in the other, easily written by mistake or mid-edit) no longer crash the language server when you hover the name, ask for completions or signature help near it, or go to its definition. The two imports ended up pointing at each other, and everything that follows an imported name to its definition went round that loop until Julia ran out of stack. Neither module actually has the name, so the imports are now left unresolved, which is what they are, and those features stop if they ever meet such a loop anyway ([julia-vscode/JuliaWorkspaces.jl#349](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/349)).
+- A language server that is short of memory no longer crashes while loading a package's cached symbol information. The caches that failed were small — a few megabytes for SCIP, Distributions and JuMP — so the process was already at its memory ceiling, and Julia does not run the garbage collector before giving up on an allocation. The server now collects and tries once more, and if the cache still does not fit it carries on without that package's symbols until it is restarted, with a warning in the language server output, instead of failing or trying to rebuild a cache that is perfectly fine ([julia-vscode/JuliaWorkspaces.jl#347](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/347)).
+- Indexing a large environment no longer times out and starts over on every language server start. The timeout now measures how long an indexing process has been silent rather than how long the whole request has taken, so an environment with hundreds of packages gets its symbol cache written instead of being killed partway through ([JuliaWorkspaces.jl#350](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/350)).
+- An indexing process that failed for an infrastructure reason, such as a timeout, is now actually retried once, instead of the retry being killed as soon as it started ([JuliaWorkspaces.jl#345](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/345)).
+- Indexing processes that time out or are cancelled are now force-killed if they do not exit, and on Linux and macOS they no longer outlive the language server. Hung indexing processes could previously pile up until the machine ran out of memory ([JuliaWorkspaces.jl#344](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/344)).
+- Typing `$(` into a string that already interpolates a bare variable — `"I$x$()"`, which is what the editor's auto-closed parenthesis leaves behind — no longer crashes the language server's analysis of the file. The parser records an empty `$()` as a placeholder value, and the code that walks a string's pieces mistook that placeholder for a piece of text, lost its place and read past the end; in strings where it did not crash, it handed out the pieces out of order. A triple-quoted string containing nothing but an escaped newline, which failed the same way, is fixed too ([julia-vscode/CSTParser.jl#409](https://github.com/julia-vscode/CSTParser.jl/pull/409)).
+- A language server answer saying it does not have a document is no longer reported as a crash when the document's URI contains a space or is a `file://` URI. Crash reporting receives such an error from VS Code, which does not pass on the error itself but a rebuilt copy whose message it has cleaned of anything that might identify the user: a `%20` becomes a space, path-like runs are redacted, and a message containing a `file://` URL is replaced by `<REDACTED: URL>` in its entirety. Every one of these answers names the document, so for such a document nothing recognisable was left of it, and notebook cells and files under a folder with a space in its name kept being reported. The language client now marks such an answer by its error name while the server's error code is still attached, and the name is the one part VS Code passes on unchanged. This is also what most of the reports whose message is nothing but a URL, which [#4233](https://github.com/julia-vscode/julia-vscode/pull/4233) set out to trace, turn out to be: not a message that was only a URL, but one VS Code blanked because it contained one ([#4240](https://github.com/julia-vscode/julia-vscode/pull/4240)).
+- The "Show modules" and "Hide modules" buttons of the Julia Workspace view now work when no REPL is running, instead of failing with a crash report. The buttons are shown whether or not a REPL is connected — with no session at all, or with only notebook sessions — but the command assumed there was one to apply the change to. It now applies to whichever sessions exist and saves the setting either way, so a REPL started afterwards shows or hides modules as chosen ([#4239](https://github.com/julia-vscode/julia-vscode/pull/4239)).
+
+## [1.246.0] - 2026-09-21
+### Changed
+- A language server request that fails for a reason the extension does not already recognise now records which request it was and what the server answered, in the language server output channel and in telemetry. Neither survives to a crash report otherwise — VS Code rebuilds such a rejection as a plain error, leaving only its message — which is why reports whose message is nothing but a URL currently cannot be traced to the request that produced them. No message text is recorded, only the method name and the numeric error code ([#4233](https://github.com/julia-vscode/julia-vscode/pull/4233)).
+
+### Fixed
+- Starting a debug session on a file that is not valid Julia now says so in the debug console instead of filing a crash report and leaving the user with no explanation. The debug session ends the way a finished one does, and the REPL it ran in keeps its debugger ([DebugAdapter.jl#135](https://github.com/julia-vscode/DebugAdapter.jl/pull/135)).
+- A file or folder appearing in a workspace at a path the language server is not allowed to look at — a OneDrive placeholder the client has not materialized, a directory whose permissions exclude the server, a network mount that went away — no longer takes the server down. Asking whether such a path is a directory raises rather than answering, and the watched-files handler did not expect that; a user whose project sat in a OneDrive folder lost the server repeatedly while only editing files. Such a path is now treated as one that cannot be scanned, which is what the handler already does with any other unreadable path ([LanguageServer.jl#1480](https://github.com/julia-vscode/LanguageServer.jl/pull/1480)).
+- A debug session no longer fails outright when the socket the extension picked for it cannot be created by the Julia process. The two processes are not always given the same temp directory — macOS is the case in telemetry, where every debug session one user started died on `could not listen on path` — and a socket path also has a length limit that a deep temp directory can exceed. The debugger now falls back to a socket name of its own and reports it over the handshake that already exists for saying it is ready, and the extension attaches to the name it is told rather than the one it proposed. A debugger that cannot create a socket of its own choosing either is still reported ([#4234](https://github.com/julia-vscode/julia-vscode/pull/4234)).
+- A language server or test item controller that is terminated with `SIGTERM` by something other than this extension — closing a remote window, a session or container being torn down, a person running `kill` — is no longer reported as an out-of-memory kill, and no longer pops up an error saying it ran out of memory. That report exists to catch the language server growing until the kernel kills it, and an out-of-memory kill is always a `SIGKILL`; the reports actually arriving were `SIGTERM`s from remote sessions on a machine with 438 GiB of memory free. Such a stop is still written to the output channel and still counted in telemetry, and a `SIGKILL` is reported exactly as before ([#4231](https://github.com/julia-vscode/julia-vscode/pull/4231)).
+- Tagging a new package version now checks the GitHub credentials before it starts Julia, and re-runs the sign in flow if they have gone stale. VS Code hands out whatever GitHub session it has cached without revalidating it, so a token that was revoked server-side — the VS Code OAuth app's authorization removed, a password reset, an organization's SAML single sign on lapsed — was passed straight to PkgDev, which died with a bare `401 Bad credentials` Julia stacktrace in a terminal the extension no longer controls. If the credentials are still rejected after signing in again, the command now says so and explains what to do instead of tagging nothing. Dismissing the GitHub sign in prompt also no longer files a crash report ([#4230](https://github.com/julia-vscode/julia-vscode/pull/4230)).
+- Completions for a module's members in a `using`/`import` statement (`using .MyModule: |`) are offered again when the cursor follows a space ([JuliaWorkspaces.jl#337](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/337)).
+
+## [1.245.0] - 2026-09-19
+### Fixed
+- A package cache file in the depot that cannot be opened — blocked by a Windows application control policy or an antivirus, corrupt, or on a filesystem that will not map it — now shows the same actionable message as any other broken depot instead of being reported as a language server crash. The launchers' advice also no longer talks only about write permissions, since that is not what is wrong when something is blocking the files ([#4227](https://github.com/julia-vscode/julia-vscode/pull/4227)).
+- A Julia that starts but cannot run the extension's depot queries — a version manager that built the channel path around a depot path that still had its separator in it, a depot that needs `Pkg.instantiate()`, a stale precompiled image — no longer takes down the environment switcher with a crash report. The switcher now opens without the environments stored in the depots, says why, and points at the Julia Executables output channel for the reason ([#4228](https://github.com/julia-vscode/julia-vscode/pull/4228)).
+- A language server answer that says it does not have a document, or does not have it at the version a request was built against, no longer produces a crash report. The server deliberately does not track every buffer VS Code hands a command — a `git:` diff view is the common one — and an edit reaches it after the keystroke that triggered the request, so it reports both as ordinary protocol errors. Nothing was catching them, so pressing Ctrl+Enter in such a buffer filed a report and did nothing else. The block-range and module-at lookups now fall back to the answer they already use when there is nothing to report ([#4225](https://github.com/julia-vscode/julia-vscode/pull/4225)).
+- A test run no longer crashes outright when one of its test items changes while the run is being prepared. A run is assembled in two steps with a language server round-trip per file in between, and a republish of a file's test items in that window replaces every test item for it, leaving the run holding items whose details it can no longer look up — the first field read off one of those took the whole run down. Such an item is now skipped, with a line in the test run output saying so, and the rest of the run goes ahead ([#4226](https://github.com/julia-vscode/julia-vscode/pull/4226)).
+- A selection range request (Expand Selection) at a position with no enclosing expression, such as trailing whitespace, no longer fails in the language server ([LanguageServer.jl#1479](https://github.com/julia-vscode/LanguageServer.jl/pull/1479)).
+- A test item that uses a `@testmodule` now runs with its own file path, so `@__DIR__` and `@__FILE__` inside it no longer resolve against the setup file ([TestItemControllers.jl#119](https://github.com/julia-testitems/TestItemControllers.jl/pull/119)).
+- A failed test item whose backtrace has no frames no longer kills the test process ([TestItemControllers.jl#117](https://github.com/julia-testitems/TestItemControllers.jl/pull/117)).
+
+## [1.244.0] - 2026-09-17
+### Changed
+- A language server that cannot create its symbol store directory now reports what shape the storage path it was given had, rather than only the failure itself, and the client records that path in the language server output channel. The crash this diagnoses — `mkdir` refused on a path that lost a separator somewhere between the client and the server — has no explanation yet, and the reports so far carry nothing that would identify where the value came from. No path is ever transmitted, only derived facts about its shape ([#4216](https://github.com/julia-vscode/julia-vscode/pull/4216)).
+- The "include path could not be determined statically" diagnostic is now its own lint rule, `computed_include`, and is off by default. It was part of `include_errors`, so the only way to silence it for correct code such as DrWatson's `include(srcdir(...))` was to give up the checks for missing, duplicate and circular includes as well ([#4215](https://github.com/julia-vscode/julia-vscode/issues/4215), [JuliaWorkspaces.jl#334](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/334)).
+
+### Fixed
+- A language feature request for a position the document does not have is no longer sent to the language server, where it crashed the request. Nothing between the caller and the server validates a provider position — VS Code hands it to the provider untouched and vscode-languageclient converts it verbatim — so anyone asking a provider about, say, `new Position(document.lineCount, 0)`, which is one line past the end, reached the server and took the request down with it. Such requests are now dropped in the client, which reports no result for them, and counted in telemetry. This affects only requests that would have failed anyway; nothing changes about the messages that are sent. An out-of-range position that the client could *not* see was out of range still fails loudly on the server, because that case means the two sides disagree about the document and is worth fixing rather than hiding ([LanguageServer.jl#1477](https://github.com/julia-vscode/LanguageServer.jl/pull/1477)).
+- An out-of-memory kill of the language server, and any other termination forced on it from outside the process tree such as a container stop or a `kill -9`, now says so: an error notification with a button to open the logs, an entry in the language server output channel, and a report carrying the free and total memory, any cgroup limit, the Julia it was running and the tail of its stderr. The language server is this extension's long-lived process, so memory growth that ends in the kernel stepping in can be a defect here rather than a short machine, and that is only visible if the figures are reported. Terminations the extension itself causes, which end in a `SIGTERM` from our own shutdown path, are still not reported ([#4223](https://github.com/julia-vscode/julia-vscode/pull/4223)).
+- Interrupting a REPL that is no longer there no longer produces a crash report. Pressing Ctrl+C three times within a second escalates to a `SIGINT` on the terminal process, which crashed when the terminal had been closed in the meantime, and reported a failure to signal an already-exited process as a crash because the guard against that sat in a `try` the signalling never ran in.
+- Stopping the test item controller no longer produces a crash report, and a controller killed from outside now says so. Both the “kill” action and the fallback of the graceful shutdown send a plain `SIGTERM`, so every ordinary teardown — closing VS Code, stopping the controller from the process view — was reported as a crash that carried no crash. The controller now records that it is being stopped on purpose, so a kill it did not ask for is told apart from its own. Such a kill — most often the operating system running out of memory — is now shown as an error notification with a button to open the logs, written to the Julia Test Item Controller output channel, and reported with the free and total memory, any cgroup limit, and how many test processes were alive, since a run that grows until the kernel intervenes can be a leak on our side rather than the machine being short. Native crash signals such as `SIGSEGV` are still reported as before ([#4219](https://github.com/julia-vscode/julia-vscode/pull/4219)).
+- A notebook kernel that the operating system refuses to start — a missing or blocked Julia, which on Windows surfaces as a bare `spawn UNKNOWN` — now says so in a notification and in the Julia Notebook Kernels output channel, instead of filing a crash report. Such a failure also no longer leaves the kernel half-started: a spawn error reported asynchronously was not listened for at all, and any failure while starting a kernel ended in an unhandled rejection because nothing awaited the startup.
+- Interrupting the REPL no longer produces a crash report. A Ctrl+C that reached the REPL integration's message loop, rather than the code being run, was passed to crash reporting like any other error, and the report carried only the stack of whichever task the interrupt happened to land on.
+- Opening a Jupyter notebook that records no Julia version in its metadata — one that has never been run, or that was written by a tool that does not record one — no longer crashes the extension. Picking the kernel to prefer parsed that missing version and used the result without checking it. Such a notebook now simply keeps whichever kernel it had.
+- An indexing process that was killed by the operating system, most often for running out of memory while instantiating a large environment, is now reported as such instead of as a process that exited without connecting ([JuliaWorkspaces.jl#335](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/335)).
+
+## [1.243.0] - 2026-09-15
+### Fixed
+- Signature help now works for a function brought in with `using`, not only for its qualified spelling: `using Statistics; mean(` shows `mean`'s signatures ([#4210](https://github.com/julia-vscode/julia-vscode/issues/4210), [JuliaWorkspaces.jl#330](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/330)).
+- Signature help highlights the parameter under the cursor instead of always the last one ([JuliaWorkspaces.jl#328](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/328)).
+- A destructured argument such as `(a, b)::NTuple{2,Vector}` no longer gives each element the type of the whole tuple, which produced wrong method-call diagnostics ([JuliaWorkspaces.jl#329](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/329)).
+- The workspace scan no longer descends into `.pixi` and `.venv` folders ([JuliaWorkspaces.jl#326](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/326)).
+- Clicking "Install" on the juliaup recommendation notification now runs the full installation flow, including the language server restart that makes the new juliaup take effect. A failed or declined installation no longer produces a crash report, no longer leaves the extension with a broken juliaup handle that caused later errors, and declining is no longer reported as a failure ([#4208](https://github.com/julia-vscode/julia-vscode/pull/4208)).
+- Formatting a file that cannot be parsed as Julia code, and language server request failures that the server already reports itself, no longer additionally produce extension-side crash reports ([#4209](https://github.com/julia-vscode/julia-vscode/pull/4209)).
+- Clicking the task runner's status bar item after its terminal had been closed no longer crashes, and the status bar item is disposed together with the runner ([#4207](https://github.com/julia-vscode/julia-vscode/pull/4207)).
+- A language server or test item controller killed by Windows at session teardown (logoff or shutdown) no longer produces crash reports: the kill itself and the restart attempts that cannot initialise in the ending session carry no crash information. Unexplained external terminations and signals, including the macOS out-of-memory kill, are still reported ([#4214](https://github.com/julia-vscode/julia-vscode/pull/4214)).
+- A test item controller that cannot precompile, e.g. on a depot that needs `Pkg.instantiate()`, now shows an actionable error notification with FAQ and log buttons instead of filing a crash report, mirroring the language server's existing behaviour. A language server whose Julia installation cannot spawn its own precompilation workers (e.g. an environment manager replaced the binary mid-session) is likewise treated as a broken installation rather than a server crash ([#4213](https://github.com/julia-vscode/julia-vscode/pull/4213)).
+- A test item controller or language server that dies with a write in flight no longer produces a duplicate crash report for the stranded write: on Windows such a write fails with `write EOF`, the counterpart of the already-classified `write EPIPE`, and the process death itself is reported separately. The controller's graceful-shutdown notification also no longer leaves an unhandled rejection when its write fails ([#4212](https://github.com/julia-vscode/julia-vscode/pull/4212)).
+- A test failure without expected/actual output or a source location no longer crashes the extension while the result is rendered: the test item controller omits those optional fields from its wire messages, and the handler's null-only guard let the resulting `undefined` through to `stripAnsi` ([#4211](https://github.com/julia-vscode/julia-vscode/pull/4211)).
+
+## [1.242.0] - 2026-09-13
+### Fixed
+- A Markdown file in the workspace no longer crashes the language server, and keeps crashing it on every restart, when it changes on disk. Test item detection ran such files through the Julia parser, and the syntax lint rules then failed on prose that happened to parse as `using` or `if` ([JuliaWorkspaces.jl#322](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/322), [JuliaWorkspaces.jl#323](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/323)).
+- A language server precompile failure now shows its actionable "check depot permissions" message instead of crashing with a `KeyError`: the message read `JULIA_DEPOT_PATH` from the environment, which the extension does not set. A permission error on the compiled cache is also recognised as a precompile failure rather than reported as a crash ([#4205](https://github.com/julia-vscode/julia-vscode/pull/4205)).
+- A broken user environment (e.g. a stale precompiled image) no longer produces a crash report and a dead language server when the default environment is resolved: the failed Julia invocation now degrades to a best-effort default environment path ([#4205](https://github.com/julia-vscode/julia-vscode/pull/4205)).
+- The language server is told how many times the client has automatically restarted it after a crash, so its crash reports for a document sync error can say whether a restart preceded it ([#4205](https://github.com/julia-vscode/julia-vscode/pull/4205)).
+
+## [1.241.0] - 2026-09-13
+### Added
+- A Julia icon in the status bar shows what the language server is doing. The icon spins with a compact `done/total` counter while the server starts up or its indexing child processes are still working, and hovering it shows a flyout with the details: one line per environment being indexed (with progress), queued and failed environments (with the failure reason), how many indexer processes are alive, and the active Julia environment, plus quick links to restart the server or open its log. The per-process details need a language server with the `julia/publishServerStatus` notification; with an older server the item still reflects the starting/running/crashed state. This replaces the previous transient "Starting Language Server" and "Language Server Crashed" status bar messages ([LanguageServer.jl#1473](https://github.com/julia-vscode/LanguageServer.jl/pull/1473), [JuliaWorkspaces.jl#316](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/316)).
+
+### Fixed
+- Environment indexing works again on Julia 1.10 and newer. The indexing process exited during startup without connecting back, so no environment in the workspace got symbol information ([JuliaWorkspaces.jl#318](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/318)).
+- A package whose `test` folder is excluded from the workspace no longer gets an indexing process for its test environment ([JuliaWorkspaces.jl#320](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/320)).
+- Internal errors in a range of extension code paths are no longer silently swallowed and now reach crash telemetry. This covers the task provider (which returned an empty task list on any failure), interactions with the REPL process (workspace variable views, lazy tables, plot saving, code-cell debugging, environment activation and the configuration-change notifications), and the juliaup channel probing, which treated every error as "channel not installed". Expected conditions — a missing Julia installation, filesystem problems, a REPL or language server that went away — are still handled quietly. The REPL-side server reports failures of its own internals (REPL integration installation, module resolution, internal eval errors) the same way ([#4202](https://github.com/julia-vscode/julia-vscode/pull/4202), [LanguageServer.jl#1472](https://github.com/julia-vscode/LanguageServer.jl/pull/1472), [JuliaWorkspaces.jl#312](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/312)).
+
+## [1.240.0] - 2026-09-12
+### Added
+- Pkg workspaces are supported: a `[workspace]` member project resolves through the manifest at the workspace root, and a test project that is a workspace member is activated in place for test runs ([JuliaWorkspaces.jl#291](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/291), [JuliaWorkspaces.jl#303](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/303), [TestItemControllers.jl#103](https://github.com/julia-testitems/TestItemControllers.jl/pull/103)).
+
+### Changed
+- The language server output channel shows the server's output verbatim again, instead of every line of stderr being logged as an error.
+- The `relative_import` lint rule is off in the `default` preset, since the nesting of included helper files cannot be known statically. It stays on in `strict` ([JuliaWorkspaces.jl#299](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/299)).
+- Analysis parses each file with JuliaSyntax once per pass instead of three times ([JuliaWorkspaces.jl#302](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/302)).
+- A monorepo with several `[workspace]` members starts one indexing process for the whole workspace instead of one per member ([JuliaWorkspaces.jl#303](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/303)).
+
+### Fixed
+- Formatting is only offered for Julia documents, and formatting a file that does not parse now tells you so instead of failing with a crash report ([LanguageServer.jl#1467](https://github.com/julia-vscode/LanguageServer.jl/pull/1467)).
+- Fixed extension crashes when showing the documentation pane before it has opened, navigating a profiler trace, running or moving through code cells in a file with no or prose-only cells, invoking context-menu commands from the Command Palette, opening a file that Julia refers to but that no longer exists, the REPL going away while an evaluation is in flight, or ending a debug session whose debuggee had already exited. A `null` `julia.debuggerDefaultCompiled` setting no longer aborts extension activation.
+- Activating the extension without Julia installed no longer produces crash reports; the environment is shown as unknown instead.
+- A language server that fails to start is reported as such in the output channel, instead of the failure being masked by an error from the cleanup that follows, and a language server that exits unexpectedly (for example from a segfault) is now reported.
+- Language server precompilation failures, including on Julia 1.13 and with Windows Application Control blocking the cache files, show the actionable precompile message instead of a crash report.
+- The variables pane of the debugger no longer loses all its entries when showing one value throws, and no longer fails for a variable reference left over from a previous stop. Restart Frame on a top-level frame works again ([DebugAdapter.jl#127](https://github.com/julia-vscode/DebugAdapter.jl/pull/127), [DebugAdapter.jl#128](https://github.com/julia-vscode/DebugAdapter.jl/pull/128), [DebugAdapter.jl#129](https://github.com/julia-vscode/DebugAdapter.jl/pull/129)).
+- The language server no longer crashes with a stack overflow resolving deeply chained references ([JuliaWorkspaces.jl#308](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/308)), on an unreadable entry during the workspace scan ([JuliaWorkspaces.jl#293](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/293)), on an unknown manifest entry shape ([JuliaWorkspaces.jl#292](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/292)), on a Markdown document sent to the legacy parser ([JuliaWorkspaces.jl#305](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/305)), or on a position in a file that is only reached through `include` ([JuliaWorkspaces.jl#306](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/306), [JuliaWorkspaces.jl#307](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/307)).
+- Test environments can be built for a package that a monorepo root `dev`s without depending on it, and for test-only extras pinned through `[sources]`. A failed test environment is reported on the failing package's own `Project.toml` ([JuliaWorkspaces.jl#296](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/296), [JuliaWorkspaces.jl#300](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/300)).
+- A dropped pipe to an indexing process is retried instead of being reported as a diagnostic on the project ([JuliaWorkspaces.jl#298](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/298)).
+- `include` calls in quoted code are no longer part of the include analysis, the same file included into two `module` blocks is no longer a duplicate include, and a literal `include` of a missing file inside a function is reported as missing ([JuliaWorkspaces.jl#301](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/301)).
+- A test item whose directory was deleted or moved since it was discovered is reported as an error instead of crashing the test process, and type-annotated globals of a finished test item are released too ([TestItemControllers.jl#104](https://github.com/julia-testitems/TestItemControllers.jl/pull/104), [TestItemControllers.jl#100](https://github.com/julia-testitems/TestItemControllers.jl/pull/100)).
+
+## [1.234.0] - 2026-09-08
+### Changed
+- Updated to JuliaFormatter v2.14
+
+### Fixed
+- Test output containing multi-byte characters no longer stops output capture for the rest of the test process's life, and no longer drops the tail of the output ([TestItemControllers.jl#102](https://github.com/julia-testitems/TestItemControllers.jl/pull/102)).
+
+## [1.233.0] - 2026-09-01
+### Added
+- The `skip` keyword argument of `@testitem` is now honoured. `skip=true` marks the test item as skipped instead of running it, and `skip=<expression>` is evaluated in the test process immediately before the item would run, so it sees that process's Julia version and platform. The expression that caused a skip is written to the test run output ([TestItemDetection.jl#35](https://github.com/julia-testitems/TestItemDetection.jl/pull/35), [JuliaWorkspaces.jl#255](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/255), [LanguageServer.jl#1424](https://github.com/julia-vscode/LanguageServer.jl/pull/1424), [TestItemControllers.jl#39](https://github.com/julia-testitems/TestItemControllers.jl/pull/39)).
+- Test items report the performance statistics measured by the test process — elapsed time, allocated memory, allocation count, GC time and compilation time — as a summary line in the test run output ([TestItemControllers.jl#39](https://github.com/julia-testitems/TestItemControllers.jl/pull/39)).
+- A test item name used more than once in the same file is now reported as an error, and each occurrence gets its own entry in the test explorer rather than the duplicates silently displacing one another.
+- Each test process's output is shown in its own log view with color, search and a button to save it, instead of an output channel. The Julia Workspace view lists the test item controller with buttons to start, restart and stop it, and keeps terminated test processes, with their logs, in a group of their own. Test item output can now carry color ([TestItemControllers.jl#63](https://github.com/julia-testitems/TestItemControllers.jl/pull/63)).
+- A timed-out test item leaves a CPU profile and a dump of its tasks in its output, so a hang can be told apart from slow code ([TestItemControllers.jl#41](https://github.com/julia-testitems/TestItemControllers.jl/pull/41)).
+- Hovering a keyword shows its documentation ([JuliaWorkspaces.jl#277](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/277)).
+- New `detached_docstring` lint rule, a warning in the `default` preset, for docstrings that are attached to nothing and therefore discarded ([JuliaWorkspaces.jl#283](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/283), [JuliaWorkspaces.jl#284](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/284)).
+
+### Changed
+- The language server no longer indexes folders that git ignores, such as build output in `deps/build/` or `docs/build/`. A packaging tool that stages a copy of the package there (CPack does) made the copy a second package, and every packaging run re-created it and started another background indexing process. Only whole folders are skipped, never single files, so a gitignored `Manifest.toml` still defines the environment, and files you open in the editor are still analysed. The rules are read from the `.gitignore` files and the repository's `info/exclude`; git does not need to be installed. Editing a `.gitignore` takes effect without a restart ([LanguageServer.jl#1485](https://github.com/julia-vscode/LanguageServer.jl/pull/1485), [JuliaWorkspaces.jl#353](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/353)).
+- Test item ids are now `<Package>@<uuid prefix>/<path within the package>::<name>`, rather than being based on the item's position in its file. Inserting a test item above another one no longer renumbers it, and the id is the same in a dev checkout as on a CI runner ([JuliaWorkspaces.jl#255](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/255), [JuliaWorkspaces.jl#257](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/257)).
+- The `incorrect_call_args`, `missing_reference` and `unresolved_import` lint rules are off in the `default` preset. All three depend on a complete picture of the environment that the analysis often does not have, and most of what they reported was false positives. They stay on in `strict`, and each can be turned back on with a `[rules]` entry ([JuliaWorkspaces.jl#281](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/281)).
+- A config file (`JuliaLint.toml`, `JuliaFormat.toml`, `JuliaTestItems.toml`) now has to admit a file together with every config file of the same kind above it in the workspace, rather than the nearest one deciding alone ([JuliaWorkspaces.jl#265](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/265)).
+- Test items are published before the rest of the diagnostics, so they show up in the Test Explorer sooner ([LanguageServer.jl#1428](https://github.com/julia-vscode/LanguageServer.jl/pull/1428)).
+- Test items are scheduled across test processes by their past duration, failures and shared setups ([TestItemControllers.jl#40](https://github.com/julia-testitems/TestItemControllers.jl/pull/40)).
+- Updated to JuliaFormatter v2.13 and Runic v1.10
+
+### Fixed
+- A test run no longer hangs forever when the test item controller cannot be started at all. A failed launch (a missing or unusable Julia) leaves the process object in place without ever reporting an exit, so the extension took it for a live controller and sent the run into a pipe nobody was reading. The launch outcome is now awaited, and a failure ends the run with an error instead.
+- Failures inside the extension's handling of messages from the test item controller are no longer discarded in silence. Every such handler ran without any error reporting attached, so a fault in one — updating an item's result, tracking a test process, opening its output channel — produced no message, no log line and no crash report; the symptom was a test item that simply stopped updating. Debugging a test item was affected the same way: if the debug session failed to attach, nothing said so and the test process waited for a debugger that was never coming.
+- The Julia Test Item Controller output channel now records the controller's exit and any connection-level failure, so a controller that dies mid-run leaves an explanation behind. A controller that could not be started, or that exited unexpectedly, is also reported through crash telemetry when it did not get far enough to report itself.
+- The advice to install the Juliaup `release` channel is no longer shown for unrelated failures: the lookup swallowed every error, so any other problem was reported as a missing channel and following the advice did not help.
+- A test run no longer fails outright when one of the workspace's `@testsetup` files does not belong to a package. The setup was sent without a package, which the test item controller rejected, taking every test item in the run down with it.
+- Editing a `@testsetup` no longer leaves the previous version of it in play: every version a file had ever had was being sent to the test process, and which one took effect was arbitrary.
+- With the same package checked out into two folders of one workspace, test results are no longer reported against the wrong copy, and such a run no longer hangs without ever finishing. Test item ids are scoped to their package, so both copies produce the same id, and the id alone was being used to match a result to the test item that produced it.
+- A test run that fails to start, or that is cancelled, now stops showing as running in the Test Explorer instead of spinning indefinitely.
+- Test processes no longer outlive VS Code. The test item controller was killed outright when the extension shut down, which on Windows terminates it without giving it a chance to stop the test processes it had spawned. It is now asked to shut down and only killed if it has not exited within five seconds ([TestItemControllers.jl#57](https://github.com/julia-testitems/TestItemControllers.jl/pull/57)).
+- The "Run tests with coverage" task now reports coverage for package extensions: only the `src` folder was processed, so nothing under `ext` appeared in `lcov.info`.
+- Renaming or deleting a folder in the workspace is now noticed by the language server, so the Test Explorer no longer keeps test items from the old path ([LanguageServer.jl#1463](https://github.com/julia-vscode/LanguageServer.jl/pull/1463)).
+- A test process is restarted when the package's `Manifest.toml`, `test/Project.toml` or `test/Manifest.toml` changes, instead of running tests in a stale environment ([JuliaWorkspaces.jl#263](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/263)).
+- Breakpoints in the body of a test item with `@testsnippet` setups are hit when debugging it, and breakpoints from a previous debug session no longer linger ([DebugAdapter.jl#122](https://github.com/julia-vscode/DebugAdapter.jl/pull/122), [TestItemControllers.jl#62](https://github.com/julia-testitems/TestItemControllers.jl/pull/62), [DebugAdapter.jl#124](https://github.com/julia-vscode/DebugAdapter.jl/pull/124)).
+- A test failure raised by a macro that expands to `@test`, such as `@test_warn`, no longer points at a file from the Julia build machine that does not exist locally ([TestItemControllers.jl#61](https://github.com/julia-testitems/TestItemControllers.jl/pull/61)).
+- A test process whose JSON-RPC connection stalls is reported as such instead of its test item timing out after an hour, and a number of connection resource leaks are fixed ([JSONRPC.jl#111](https://github.com/julia-vscode/JSONRPC.jl/pull/111), [JSONRPC.jl#113](https://github.com/julia-vscode/JSONRPC.jl/pull/113), [JSONRPC.jl#114](https://github.com/julia-vscode/JSONRPC.jl/pull/114), [JSONRPC.jl#116](https://github.com/julia-vscode/JSONRPC.jl/pull/116), [TestItemControllers.jl#77](https://github.com/julia-testitems/TestItemControllers.jl/pull/77)).
+- Test runs no longer hang when a stop request races queued work or an internal handler fails, and a healthy run that is still precompiling is no longer failed as stalled ([TestItemControllers.jl#87](https://github.com/julia-testitems/TestItemControllers.jl/pull/87), [TestItemControllers.jl#90](https://github.com/julia-testitems/TestItemControllers.jl/pull/90), [TestItemControllers.jl#93](https://github.com/julia-testitems/TestItemControllers.jl/pull/93), [TestItemControllers.jl#95](https://github.com/julia-testitems/TestItemControllers.jl/pull/95)).
+- Activating a test environment no longer updates the package registry, which failed runs with `EBUSY` when several test processes did it at once, and on Julia older than 1.10 test processes no longer race each other precompiling the test environment ([TestItemControllers.jl#68](https://github.com/julia-testitems/TestItemControllers.jl/pull/68), [TestItemControllers.jl#66](https://github.com/julia-testitems/TestItemControllers.jl/pull/66)).
+- A finished test item's globals are released, so running a test item that allocates a lot several times no longer fills the memory of a pooled test process ([TestItemControllers.jl#60](https://github.com/julia-testitems/TestItemControllers.jl/pull/60)).
+- The Julia Test Item Controller output channel no longer shows raw ANSI escape sequences ([TestItemControllers.jl#83](https://github.com/julia-testitems/TestItemControllers.jl/pull/83)).
+- Revise and coverage work in 32-bit test processes ([TestItemControllers.jl#80](https://github.com/julia-testitems/TestItemControllers.jl/pull/80), [TestItemControllers.jl#79](https://github.com/julia-testitems/TestItemControllers.jl/pull/79)).
+- Package indexing on Julia 1.13 no longer misses most of `Base` and `Core` ([JuliaWorkspaces.jl#270](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/270), [JuliaWorkspaces.jl#272](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/272)).
+- A string macro with a keyword or operator as its suffix (`r"x"isa`) is no longer reported as a parse error ([CSTParser.jl#404](https://github.com/julia-vscode/CSTParser.jl/pull/404)).
+- Lint false positives: `const_decl` on consts in mutually exclusive branches and on imported or conditional bindings, `invalid_type_declaration` on types shadowed by constructors, and `missing_reference` on fields declared through `@atomic` or a docstring ([JuliaWorkspaces.jl#253](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/253), [JuliaWorkspaces.jl#252](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/252), [JuliaWorkspaces.jl#251](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/251)).
+
+## [1.232.0] - 2026-08-12
+### Changed
+- `julia.enableWorkspaceEnvironmentResolution` now defaults to `true`, so environments without a `Manifest.toml` (such as a `docs/Project.toml`) are resolved in a background process and their dependencies resolve instead of being flagged as unresolved imports. Set it to `false` to opt out; either way the language server has to restart for a change to take effect.
+- The symbol cache is downloaded from `symbolcache.julialang.net` ([JuliaWorkspaces.jl#279](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/279)).
+- The Julia repository itself is no longer special-cased by the language server ([LanguageServer.jl#1418](https://github.com/julia-vscode/LanguageServer.jl/pull/1418)).
+- A dynamic `include` whose path cannot be determined statically (say in a loop) is now reported, and missing-reference checks are turned off for the code it might affect ([JuliaWorkspaces.jl#220](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/220)).
+
+### Fixed
+- The language server logs its startup and dynamic analysis process lifecycle to the output channel again, and failures of those processes are now reported as warnings. The `--debug=yes` switch works again, having been disabled unconditionally.
+- `include` calls inside `@testitem`, `@testmodule`, and `@testsnippet` bodies are no longer reported as duplicate includes when several test items include the same file, since each test item runs in its own module ([JuliaWorkspaces.jl#249](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/249)).
+- More environments are resolved correctly, and an environment that cannot be instantiated no longer breaks indexing ([JuliaWorkspaces.jl#212](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/212), [JuliaWorkspaces.jl#214](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/214), [JuliaWorkspaces.jl#217](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/217), [JuliaWorkspaces.jl#218](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/218)).
+- Many lint false positives found by linting the 100 most popular registered packages: `missing_reference` inside `isdefined`/`VERSION`-guarded branches and after macros that may introduce names, `include_errors` on existence-guarded includes, `const_decl` on consts in `@static if` branches, local rebinding and method extensions of an unresolved `import`, `unused_binding` on NamedTuple fields, `incorrect_iter_spec` on vararg slurps, `type_piracy` on types defined in a sibling file, and lower-bounded type parameters (`where {T >: Missing}`). `index_from_length` only flags ranges that start at 1 ([JuliaWorkspaces.jl#221](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/221), [JuliaWorkspaces.jl#222](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/222), [JuliaWorkspaces.jl#223](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/223), [JuliaWorkspaces.jl#224](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/224), [JuliaWorkspaces.jl#225](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/225), [JuliaWorkspaces.jl#226](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/226), [JuliaWorkspaces.jl#227](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/227), [JuliaWorkspaces.jl#228](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/228), [JuliaWorkspaces.jl#230](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/230), [JuliaWorkspaces.jl#233](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/233), [JuliaWorkspaces.jl#234](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/234), [JuliaWorkspaces.jl#236](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/236), [JuliaWorkspaces.jl#242](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/242)).
+
+## [1.231.0] - 2026-08-08
+### Added
+- CodeLens buttons for cells (run/above/below/debug) can now be configured individually ([#4158](https://github.com/julia-vscode/julia-vscode/pull/4158))
+- Lint rules can now be configured one by one, with a severity between `off` and `error` per rule, `include`/`exclude` globs, and path-scoped `[[override]]` blocks; the `minimal`, `default`, and `strict` presets set the baseline ([JuliaWorkspaces.jl#198](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/198))
+- New `JuliaTestItems.toml` config file controls which files are searched for test items ([JuliaWorkspaces.jl#198](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/198))
+- Support for version-specific manifests like `Manifest-v1.12.toml` (only for the currently running Julia version) ([JuliaWorkspaces.jl#178](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/178))
+
+### Changed
+- The lint and formatter config files are now called `JuliaLint.toml` and `JuliaFormat.toml` (matched case-insensitively, but a leading dot is no longer recognized). The nearest config file governs a file as a whole instead of being merged with the ones above it. Keys from the old schema are ignored and reported as a diagnostic that names their replacement, so projects that relied on them need to migrate ([JuliaWorkspaces.jl#198](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/198), [LanguageServer.jl#1414](https://github.com/julia-vscode/LanguageServer.jl/pull/1414))
+- Diagnostics are pushed by the server again instead of being pulled by the client ([LanguageServer.jl#1416](https://github.com/julia-vscode/LanguageServer.jl/pull/1416))
+- The workspace scan no longer descends into `.git`, `.svn`, `.hg`, and `node_modules` ([JuliaWorkspaces.jl#201](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/201))
+- Neither indexing nor test runs write into your folders anymore: both copy the environment to a temporary directory before instantiating it, so no `Manifest.toml` is resolved into a package or project folder ([JuliaWorkspaces.jl#193](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/193), [TestItemControllers.jl#29](https://github.com/julia-testitems/TestItemControllers.jl/pull/29))
+- Updated to JuliaFormatter v2.12
+
+### Fixed
+- Signature help lists every positional parameter again, so the highlighted parameter no longer shifts when a definition has unnamed, `@nospecialize`d, or defaulted arguments, and such signatures are no longer dropped from the popup entirely ([#4153](https://github.com/julia-vscode/julia-vscode/issues/4153), [JuliaWorkspaces.jl#172](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/172))
+- `@testitem` bodies now see the current package as well as the `@testmodule` and `@testsnippet` setups they depend on, so references in test items resolve instead of being flagged ([JuliaWorkspaces.jl#200](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/200))
+- Constructs inside a call to most macros no longer report missing references ([JuliaWorkspaces.jl#202](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/202))
+- Added limited support for specific macros that declare bindings ([JuliaWorkspaces.jl#189](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/189))
+- Members that are only implicitly in scope through `Base`/`Core` now resolve, including on qualified access and in colon imports ([JuliaWorkspaces.jl#190](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/190))
+- A call is no longer flagged when the linter cannot look up a supertype, instead of treating the unknown answer as a mismatch ([JuliaWorkspaces.jl#191](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/191))
+- All `Vararg` spellings (`::Vararg{Int}`, `::Base.Vararg`) are now recognized as variadic, so calls are no longer flagged with a wrong argument count ([JuliaWorkspaces.jl#185](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/185))
+- A `where`-bounded type parameter now resolves to its upper bound, so `f(x::T) where T<:Real` rules out mismatching arguments again ([JuliaWorkspaces.jl#187](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/187))
+- An inner `where` in a type annotation (`x::Vector{T} where T`) no longer discards the annotation ([JuliaWorkspaces.jl#188](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/188))
+- A local that is assigned more than once now settles on a type covering all of its assignments, instead of whichever assignment happened to win ([JuliaWorkspaces.jl#186](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/186))
+- Assorted linter and symbol cache fixes: field names of parametric types are kept, every inner constructor counts towards a struct's arity, and a docstring no longer reads as a field ([JuliaWorkspaces.jl#175](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/175))
+- Diagnostic ranges reported by JuliaSyntax are now converted correctly ([JuliaWorkspaces.jl#170](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/170))
+- Internal item ids are now built as `Int64`, so the language server also works on 32-bit platforms ([JuliaWorkspaces.jl#171](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/171))
+- Dynamic indexing and symbol cache loading are more robust, and the indexing process no longer inherits environment variables that Julia app shims modify ([JuliaWorkspaces.jl#182](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/182), [JuliaWorkspaces.jl#183](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/183), [JuliaWorkspaces.jl#192](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/192))
+- Preferences from `LocalPreferences.toml` or a `[preferences]` section are now honoured in the test process, including while it precompiles ([TestItemControllers.jl#29](https://github.com/julia-testitems/TestItemControllers.jl/pull/29))
+- A test run no longer reports itself complete while one of its test items is still shown as running, which mostly happened on large runs with several worker processes ([TestItemControllers.jl#31](https://github.com/julia-testitems/TestItemControllers.jl/pull/31))
+
+## [1.227.0] - 2026-07-27
+### Changed
+- Significantly reduce memory usage in large workspaces ([JuliaWorkspaces.jl#169](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/169))
+
+## [1.226.0] - 2026-07-25
+### Fixed
+- Non-type type parameters now work in varag contexts ([JuliaWorkspaces.jl#165](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/165))
+
+## [1.225.0] - 2026-07-25
+### Added
+- Untitled (unsaved) Julia buffers now get linting and diagnostics ([JuliaWorkspaces.jl#158](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/158))
+
+### Changed
+- Analysis after an edit is roughly 2-3x faster in large workspaces ([JuliaWorkspaces.jl#164](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/164))
+- Initial analysis of large workspaces is faster and needs substantially less memory ([JuliaWorkspaces.jl#162](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/162))
+- Packages that cannot be indexed are now remembered for a week, so environments containing them no longer start a fresh indexing process in every session ([JuliaWorkspaces.jl#161](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/161))
+- Made the language server's indexing logs less verbose and more precise ([JuliaWorkspaces.jl#161](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/161))
+
+### Fixed
+- The language server startup script now correctly fails when running with a Julia version older than 1.11.0 ([#4150](https://github.com/julia-vscode/julia-vscode/pull/4150))
+- Fixed a language server crash when opening an untitled file in a workspace that contains packages or projects ([JuliaWorkspaces.jl#157](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/157))
+- Missing-reference and method-call diagnostics are no longer reported for files whose environment is still being indexed, removing a common source of false positives during startup ([JuliaWorkspaces.jl#163](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/163))
+- Test files now wait for their test environment to be indexed instead of being analyzed against the wrong environment ([JuliaWorkspaces.jl#163](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/163))
+- Indexing no longer stalls partway through in workspaces with many environments ([JuliaWorkspaces.jl#160](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/160))
+- Environments that are no longer needed no longer flood the indexing queue and starve the ones that are ([JuliaWorkspaces.jl#160](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/160))
+- Indexing an environment no longer fails wholesale when a package uses value type parameters in tuple types (e.g. StaticArrays' `Size`) ([JuliaWorkspaces.jl#159](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/159))
+- Indexing failures now report the package and project they happened in, as well as the symbol cache server URL ([JuliaWorkspaces.jl#159](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/159))
+- Environments with a stdlib pinned in the manifest are no longer re-indexed on every start ([JuliaWorkspaces.jl#161](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/161))
+- The indexing progress bar no longer runs ahead of the completed count shown next to it ([LanguageServer.jl#1410](https://github.com/julia-vscode/LanguageServer.jl/pull/1410))
+
+## [1.223.0] - 2026-07-22
+### Changed
+- The REPL integration's internal `@debug` logging is now emitted only when the language server runs in developer mode, so it no longer adds noise for users who set `JULIA_DEBUG` ([#4148](https://github.com/julia-vscode/julia-vscode/pull/4148))
+
+### Fixed
+- The active environment path is now pushed to the language server via a `julia/setEnvironmentPath` notification instead of a plain setting; the client resolves the path (expanding `${env:...}`/`${config:...}` and clearing stale state first), so environment switches — including manual `settings.json` edits — are picked up reliably. Relative environment paths are now accepted ([#4147](https://github.com/julia-vscode/julia-vscode/pull/4147), [LanguageServer.jl#1407](https://github.com/julia-vscode/LanguageServer.jl/pull/1407))
+- Fixed a language-server crash when resolving element types of tree references in `settype!` ([JuliaWorkspaces.jl#154](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/154))
+- Types with an overloaded constructor are now kept as a `DataType` rather than being reclassified as a `Function`, so completions, hover, and linting handle them correctly ([JuliaWorkspaces.jl#155](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/155))
+- The `CannotDeclareConst` diagnostic now highlights only the name instead of the whole declaration ([JuliaWorkspaces.jl#156](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/156))
+
+## [1.221.0] - 2026-07-22
+### Fixed
+- Runtime (REPL-backed) property completions no longer error on Julia versions without `Base.hasproperty`, falling back to `propertynames`
+
+## [1.220.0] - 2026-07-21
+### Added
+- Code formatting is now configurable per project through a `juliaformat.toml` file, with selectable styles (`default`, `yas`, `blue`, `sciml`, `minimal`, and a new `runic` backend); the `minimal` style is used when no config file is present ([JuliaWorkspaces.jl#61](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/61))
+- Linting and diagnostics are now provided for indirectly included files — files pulled in via `include` but never opened in the editor ([LanguageServer.jl#1370](https://github.com/julia-vscode/LanguageServer.jl/pull/1370))
+- Support for Julia 1.13 ([JuliaWorkspaces.jl#61](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/61))
+- Completions are now ranked and sorted server-side by relevance (match quality, then scope proximity, then length), so a case-matching prefix and bindings in nearer lexical scopes surface first even in editors that do not re-sort completions client-side ([JuliaWorkspaces.jl#143](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/143))
+- Type inference now takes RHS type assertions into account ([JuliaWorkspaces.jl#145](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/145))
+- New `UnresolvedImport` diagnostic marks the first unresolvable component of a `using`/`import` path; the names such an import would bind now get synthetic bindings, so references to them are no longer flagged as missing ([JuliaWorkspaces.jl#133](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/133))
+- Hover and completions now indicate a name's API status — whether it is exported, marked `public`, or internal — with the detail shown inline on completion items and in a footer on hover ([JuliaWorkspaces.jl#148](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/148))
+- New `julia.enableDynamicIndexing` setting to toggle dynamic package indexing; disable it for lower resource usage at the cost of potentially reduced functionality ([#4079](https://github.com/julia-vscode/julia-vscode/pull/4079))
+- New `julia.maxConcurrentIndexingProcesses` setting caps how many environment-indexing child processes run at once (default 4; set to 0 for no limit) ([LanguageServer.jl#1402](https://github.com/julia-vscode/LanguageServer.jl/pull/1402))
+- New `julia.enableWorkspaceEnvironmentResolution` setting toggles resolving environments without a manifest and for test files; disable it to only use environments that already exist on disk ([LanguageServer.jl#1402](https://github.com/julia-vscode/LanguageServer.jl/pull/1402))
+
+### Changed
+- Method-call-error diagnostics now name the specific mismatch instead of reporting a generic call error ([JuliaWorkspaces.jl#148](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/148))
+- Completions again match on typos: the fuzzy-completion cutoff was raised so approximate prefixes surface results ([JuliaWorkspaces.jl#148](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/148))
+- Multi-environment workspaces use less memory and load faster — the standard-library symbol store is shared across environments instead of being deep-copied, and each package symbol cache is loaded at most once ([JuliaWorkspaces.jl#148](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/148))
+- Server cold start is faster: hot request paths are precompiled, each workspace folder is walked only once at init, and the initial diagnostic sweep runs off the dispatch loop with coalesced refreshes ([LanguageServer.jl#1403](https://github.com/julia-vscode/LanguageServer.jl/pull/1403))
+- Progress notifications from the language server are now aggregated into fewer updates ([LanguageServer.jl#1406](https://github.com/julia-vscode/LanguageServer.jl/pull/1406))
+- The default symbol-cache download URL now points at the new `https://julia-symbolcache.org` service (previously `https://www.julia-vscode.org/symbolcache`) ([#4139](https://github.com/julia-vscode/julia-vscode/pull/4139), [JuliaWorkspaces.jl#147](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/147))
+- Overhauled the language-server backend: the standalone StaticLint.jl (linting) and SymbolServer.jl (package symbol indexing) packages, together with the completion, hover, signature-help, go-to-definition, and find-references implementations, are now built directly into JuliaWorkspaces ([#4079](https://github.com/julia-vscode/julia-vscode/pull/4079), [LanguageServer.jl#1370](https://github.com/julia-vscode/LanguageServer.jl/pull/1370), [JuliaWorkspaces.jl#61](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/61))
+- Diagnostics are now delivered via LSP pull diagnostics instead of being pushed by the server ([#4079](https://github.com/julia-vscode/julia-vscode/pull/4079), [LanguageServer.jl#1370](https://github.com/julia-vscode/LanguageServer.jl/pull/1370))
+- Symbol-cache downloads now use a privacy-preserving request model: packages that are not part of the public General registry are excluded before any network request, and the client fetches the server's availability index once and filters the download set against it locally, so the names and versions of private or internal packages are never sent to the cache server. If General-registry membership cannot be determined, no caches are downloaded and packages are indexed locally instead ([JuliaWorkspaces.jl#106](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/106))
+- Linter configuration has moved out of the VS Code settings: the individual `julia.lint.*` settings have been removed in favor of a project-local `julialint.toml` file ([#4079](https://github.com/julia-vscode/julia-vscode/pull/4079), [JuliaWorkspaces.jl#61](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/61))
+- Improved method matching for the linter's call check, including vararg handling and overload resolution ([JuliaWorkspaces.jl#121](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/121), [JuliaWorkspaces.jl#123](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/123))
+- Files inside `packages` directories are no longer linted ([JuliaWorkspaces.jl#61](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/61))
+- Removed the "Julia: Toggle Linter" and "Julia: Re-Index Language Server Cache" commands; the latter is obsolete now that indexing happens dynamically ([#4079](https://github.com/julia-vscode/julia-vscode/pull/4079))
+- The default missing-reference lint level is now `all` (previously `symbols`), and a scope containing an unresolved wildcard `using` suppresses bare missing-reference hints ([JuliaWorkspaces.jl#133](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/133))
+- An unresolvable name that the project declares as a dependency now reports that the dependency's symbols could not be indexed, distinct from the generic "failed to resolve" used for names not in the environment at all ([JuliaWorkspaces.jl#135](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/135))
+- Signature help renders shorter type annotations: the module qualifier is dropped for exported `Core`/`Base` names and `::Any` annotations are omitted ([JuliaWorkspaces.jl#141](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/141))
+
+### Fixed
+- Fixed a race condition in REPL startup ([#4138](https://github.com/julia-vscode/julia-vscode/pull/4138))
+- Completing non-standard `var"..."` identifiers no longer duplicates the `var"` prefix; such names are now offered and inserted with proper quoting by both the static and the REPL-backed completion providers ([#3867](https://github.com/julia-vscode/julia-vscode/issues/3867), [JuliaWorkspaces.jl#131](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/131))
+- Non-standard `var"..."` identifiers no longer crash or confuse the LS ([JuliaWorkspaces.jl#131](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/131))
+- Large workspaces load noticeably faster and no longer block the server: file additions are batched and processed in linear time, folder walking yields cooperatively, and package caches load incrementally ([LanguageServer.jl#1399](https://github.com/julia-vscode/LanguageServer.jl/pull/1399), [JuliaWorkspaces.jl#119](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/119))
+- Dot-completion now offers only the members of the relevant workspace struct ([JuliaWorkspaces.jl#124](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/124))
+- Dot-completion now anchors its left-hand-side lookup on the `.` token ([JuliaWorkspaces.jl#124](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/124))
+- Shadowing parameters are no longer incorrectly hoisted into enclosing scopes ([JuliaWorkspaces.jl#124](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/124))
+- Go-to-definition on a reassigned local variable now resolves to its declaration ([JuliaWorkspaces.jl#126](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/126))
+- `@safetestset` bodies are now isolated in their own scope ([JuliaWorkspaces.jl#126](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/126))
+- `@parameters`, `@variables`, and `@constants` are now recognized as defining variables ([JuliaWorkspaces.jl#126](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/126))
+- Unused arguments in short-form function definitions are now flagged ([JuliaWorkspaces.jl#126](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/126))
+- Identifiers are now Unicode-normalized to match Julia's own handling ([JuliaWorkspaces.jl#126](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/126))
+- Dynamic package analysis now launches its subprocess correctly when running inside an editor-hosted language server ([JuliaWorkspaces.jl#119](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/119))
+- Julia/juliaup availability checks during activation now time out instead of hanging indefinitely (e.g. when a juliaup call is blocked on a configuration lock), and a timed-out check is reported distinctly from a missing installation ([#4123](https://github.com/julia-vscode/julia-vscode/pull/4123))
+- `@label` targets are no longer flagged as unused bindings ([JuliaWorkspaces.jl#132](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/132))
+- The body of `@test_throws` is no longer linted, avoiding false-positive diagnostics on deliberately invalid code ([JuliaWorkspaces.jl#134](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/134))
+- Arguments of anonymous functions written as `(a; b)` are now bound, so references to them resolve instead of reporting "no definition found" ([JuliaWorkspaces.jl#136](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/136))
+- Renaming a macro now produces consistent edits for the definition and its `@`-prefixed invocations, without duplicate edits ([JuliaWorkspaces.jl#137](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/137))
+- Self-references inside an assigned anonymous function now resolve to the function ([JuliaWorkspaces.jl#138](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/138))
+- References to names brought in via `using` and then re-`export`ed now resolve through `using` chains instead of being flagged as missing ([JuliaWorkspaces.jl#139](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/139))
+- Hovering a keyword argument (e.g. `y` in `g(x; y)`) now resolves to the correct node instead of a neighboring one ([JuliaWorkspaces.jl#140](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/140))
+- Signature-help parameter labels are emitted as UTF-16 offset ranges, so unnamed method arguments no longer show an internal `#unused#` placeholder ([JuliaWorkspaces.jl#142](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/142))
+- Signature help is now offered for keyword-only methods (e.g. `bar(; x)`) at the first argument position, where positional-arity filtering previously discarded them ([JuliaWorkspaces.jl#144](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/144))
+- Fixed a server crash when an `inlayHint` request specified a range past the end of the document ([LanguageServer.jl#1400](https://github.com/julia-vscode/LanguageServer.jl/pull/1400))
+- The "Julia Language Server Crashed" status bar item no longer appears for transient crashes that the client recovers from by restarting the server automatically; it is now only shown once the server enters a crash loop and will not be restarted. Language features also keep working after such an automatic restart instead of requiring a manual server restart ([#4137](https://github.com/julia-vscode/julia-vscode/pull/4137))
+- Out-of-bounds diagnostic ranges are now clamped instead of crashing the request ([LanguageServer.jl#1401](https://github.com/julia-vscode/LanguageServer.jl/pull/1401))
+- Diagnostics are no longer published for files outside the open workspace ([LanguageServer.jl#1405](https://github.com/julia-vscode/LanguageServer.jl/pull/1405))
+- Go-to-definition on a package or imported external module name now resolves to that module's source ([JuliaWorkspaces.jl#148](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/148))
+- Names brought in via a whole-module `using` and then re-exported now resolve instead of being flagged as missing ([JuliaWorkspaces.jl#148](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/148))
+- Type inference for cross-file and qualified constructors, curly type aliases, and destructuring assignments is more accurate, so field completion and hover resolve in more cases ([JuliaWorkspaces.jl#148](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/148))
+- Hover method lists, signature help, go-to-definition, and the call linter now share one computation of which modules are in scope, so overloads from a module brought in by any import form (`using Foo`, `using Foo: bar`, `import Foo`) are recognized rather than only those from a whole-module `using` ([JuliaWorkspaces.jl#149](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/149))
+- The call-signature linter now resolves `const` type aliases and respects locally shadowed names, so calls involving them are no longer wrongly flagged ([JuliaWorkspaces.jl#150](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/150))
+- Removed broken inference-by-use heuristics ([JuliaWorkspaces.jl#149](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/149))
+- Language-server progress notifications are now cleaned up properly instead of lingering ([JuliaWorkspaces.jl#151](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/151))
+- Colon imports of a re-exported module (e.g. `using Foo: Bar` where `Bar` is re-exported by `Foo`) are no longer flagged by the linter ([JuliaWorkspaces.jl#152](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/152))
+- Macro definitions no longer emit spurious diagnostics ([JuliaWorkspaces.jl#153](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/153))
+
+## [1.219.0] - 2026-06-17
+### Added
+- Declare the `julia` and `juliamarkdown` languages explicitly via `contributes.languages` so the extension works on VS Code API-compatible hosts (e.g. Eclipse Theia) that do not implicitly register languages from grammar contributions ([#4121](https://github.com/julia-vscode/julia-vscode/pull/4121))
+
+### Fixed
+- Client disconnect handling in the REPL is now more thorough ([#4114](https://github.com/julia-vscode/julia-vscode/pull/4114))
+
+## [1.218.0] - 2026-05-29
+### Fixed
+- Fix an issue with constructors in the linter's method argument-count check ([StaticLint.jl#447](https://github.com/julia-vscode/StaticLint.jl/pull/447))
+- Handle `@nospecialize` with no arguments during method matching ([StaticLint.jl#448](https://github.com/julia-vscode/StaticLint.jl/pull/448))
+
+## [1.217.0] - 2026-05-29
+### Fixed
+- Emit a warning when trying to call a function with no methods ([StaticLint.jl#445](https://github.com/julia-vscode/StaticLint.jl/pull/445))
+- Correctly handle primitive type supertype computation in the linter ([StaticLint.jl#446](https://github.com/julia-vscode/StaticLint.jl/pull/446))
+
+## [1.216.0] - 2026-05-29
+### Changed
+- The SymbolServer cache has been upgraded to v6, with a new on-disk format, magic-byte versioning, faster cache reads, recursion-depth caps, and hardened deserialization against corrupted caches ([#4101](https://github.com/julia-vscode/julia-vscode/pull/4101), [SymbolServer.jl#309](https://github.com/julia-vscode/SymbolServer.jl/pull/309), [SymbolServer.jl#310](https://github.com/julia-vscode/SymbolServer.jl/pull/310), [SymbolServer.jl#312](https://github.com/julia-vscode/SymbolServer.jl/pull/312))
+- SymbolServer now records method overloads when indexing packages and caches type parameters ([SymbolServer.jl#308](https://github.com/julia-vscode/SymbolServer.jl/pull/308), [SymbolServer.jl#313](https://github.com/julia-vscode/SymbolServer.jl/pull/313))
+- Upgraded to JuliaFormatter v2 ([LanguageServer.jl#1392](https://github.com/julia-vscode/LanguageServer.jl/pull/1392))
+- Enhanced hover documentation support for the `@doc` macro ([LanguageServer.jl#1377](https://github.com/julia-vscode/LanguageServer.jl/pull/1377))
+- The linter now handles bindings hoisted to the beginning of a local scope ([StaticLint.jl#440](https://github.com/julia-vscode/StaticLint.jl/pull/440))
+
+### Added
+- New duplicate `include` diagnostic in the linter ([StaticLint.jl#420](https://github.com/julia-vscode/StaticLint.jl/pull/420))
+- `@testset` and `@testitem` now introduce new scopes for linting purposes ([StaticLint.jl#425](https://github.com/julia-vscode/StaticLint.jl/pull/425))
+
+### Fixed
+- Fix `@profview` error in Julia v1.8.5: `threadpooltids` and `threadpool` are undefined but called ([#4100](https://github.com/julia-vscode/julia-vscode/pull/4100))
+- The REPL is now more robust against crashes when communication with the IDE is disrupted ([#4098](https://github.com/julia-vscode/julia-vscode/pull/4098))
+- Only crash on document sync mismatch if the document is actually open and at version > 0, avoiding spurious language server restarts ([LanguageServer.jl#1390](https://github.com/julia-vscode/LanguageServer.jl/pull/1390))
+- SymbolServer now correctly handles bounded `Vararg` signatures ([SymbolServer.jl#315](https://github.com/julia-vscode/SymbolServer.jl/pull/315))
+- Improved bounded `Vararg` matching in the linter ([StaticLint.jl#422](https://github.com/julia-vscode/StaticLint.jl/pull/422))
+- Avoid stack overflow when resolving circular bindings during import resolution ([StaticLint.jl#423](https://github.com/julia-vscode/StaticLint.jl/pull/423))
+- Correctly handle destructuring assignment of type aliases ([StaticLint.jl#426](https://github.com/julia-vscode/StaticLint.jl/pull/426))
+- Reassign bindings in nested local scopes instead of shadowing them ([StaticLint.jl#427](https://github.com/julia-vscode/StaticLint.jl/pull/427))
+- Accept `@nospecialize` without any arguments ([StaticLint.jl#428](https://github.com/julia-vscode/StaticLint.jl/pull/428))
+- Early-return in `add_binding` when the binding name is `nothing` ([StaticLint.jl#429](https://github.com/julia-vscode/StaticLint.jl/pull/429))
+- Correctly handle parametrized aliases for method definitions ([StaticLint.jl#430](https://github.com/julia-vscode/StaticLint.jl/pull/430))
+- Tolerate argument-count mismatch for macro-wrapped function definitions ([StaticLint.jl#432](https://github.com/julia-vscode/StaticLint.jl/pull/432))
+- Correctly resolve `using Base: foo` inside a `baremodule` ([StaticLint.jl#433](https://github.com/julia-vscode/StaticLint.jl/pull/433))
+- Stop emitting `const` declaration warnings for imported bindings ([StaticLint.jl#434](https://github.com/julia-vscode/StaticLint.jl/pull/434))
+- Don't show redeclaration warnings for bare `local` bindings ([StaticLint.jl#435](https://github.com/julia-vscode/StaticLint.jl/pull/435))
+- Handle multiple `where` clauses in function definitions ([StaticLint.jl#436](https://github.com/julia-vscode/StaticLint.jl/pull/436))
+- Show unused-funcarg warnings after underscore-prefixed args instead of suppressing all later ones ([StaticLint.jl#437](https://github.com/julia-vscode/StaticLint.jl/pull/437))
+- Unwrap `where` clauses for type aliases ([StaticLint.jl#438](https://github.com/julia-vscode/StaticLint.jl/pull/438))
+- Correctly mark `global` bindings declared in local scopes ([StaticLint.jl#439](https://github.com/julia-vscode/StaticLint.jl/pull/439))
+- Resolve `joinpath` calls with string-literal arguments ([StaticLint.jl#441](https://github.com/julia-vscode/StaticLint.jl/pull/441))
+- Correctly mark right-hand-side bindings of `@enum` declarations ([StaticLint.jl#442](https://github.com/julia-vscode/StaticLint.jl/pull/442))
+- Infer types correctly for tuple destructuring assignments ([StaticLint.jl#443](https://github.com/julia-vscode/StaticLint.jl/pull/443))
+- Only check for missing references inside `@macro` calls when a new scope is introduced ([StaticLint.jl#444](https://github.com/julia-vscode/StaticLint.jl/pull/444))
+- The LS now tolerates some client requests against unopened documents ([LanguageServer#1393](https://github.com/julia-vscode/LanguageServer.jl/pull/1393))
+
+## [1.215.0] - 2026-04-28
+### Fixed
+- Fixed an issue where REPL hooks were not properly installed for external REPLs, causing e.g. the integrated plot viewer to silently fail ([#4097](https://github.com/julia-vscode/julia-vscode/pull/4097))
+
+## [1.214.0] - 2026-04-27
+### Fixed
+- Reverted the REPL hook installation change from 1.213.0 because it broke external REPL setups ([#4096](https://github.com/julia-vscode/julia-vscode/pull/4096))
+
+## [1.213.0] - 2026-04-27
+### Fixed
+- Improved handling of "Julia not found" situations across the debugger, REPL, package tools, notebooks, tests, and weave so users get a clear error rather than a low-level exception ([#4091](https://github.com/julia-vscode/julia-vscode/pull/4091))
+- Run REPL hook installation in `serve()` so hooks attach reliably (later reverted in 1.214.0) ([#4093](https://github.com/julia-vscode/julia-vscode/pull/4093))
+
+## [1.212.0] - 2026-04-23
+### Fixed
+- Hardened the telemetry plumbing: properly `await` async command handlers, guard against errors during REPL connection disposal, and fix a regression in the telemetry handler itself ([#4089](https://github.com/julia-vscode/julia-vscode/pull/4089))
+
+## [1.211.0] - 2026-04-20
+### Changed
+- Substantially improved language server error handling ([#4088](https://github.com/julia-vscode/julia-vscode/pull/4088))
+
+### Changed
+- `view_profile` now accepts a second optional argument for `lidict`, which should allow plotting profiles retrieved from other sessions or machines ([#4080](https://github.com/julia-vscode/julia-vscode/pull/4080))
+- Removed the unused `applyTextEdit` command ([#4086](https://github.com/julia-vscode/julia-vscode/pull/4086))
+
+### Fixed
+- Fixed an issue where the extension would not activate if Julia is not installed, breaking the auto-installation flow ([#4082](https://github.com/julia-vscode/julia-vscode/pull/4082))
+
+## [1.209.0] - 2026-04-10
+### Fixed
+- Fixed a bug where the Julia installation check during activation was not awaited, occasionally skipping the `julia installed` state ([#4074](https://github.com/julia-vscode/julia-vscode/pull/4074))
+- Widened the telemetry error handler so additional crash report types are captured ([#4075](https://github.com/julia-vscode/julia-vscode/pull/4075))
+- Fix off-by-one when inferring binding types by use ([StaticLint.jl#412](https://github.com/julia-vscode/StaticLint.jl/pull/412))
+- Correctly update the document version in the `didChange` handler ([LanguageServer.jl#1380](https://github.com/julia-vscode/LanguageServer.jl/pull/1380))
+- Properly initializie editor PID polling so the language server reliably shuts down with the IDE ([LanguageServer.jl#1379](https://github.com/julia-vscode/LanguageServer.jl/pull/1379))
+- Fix `Base.hash` overload to use only the two-argument method ([LanguageServer.jl#1381](https://github.com/julia-vscode/LanguageServer.jl/pull/1381))
+
+## [1.208.0] - 2026-04-01
+### Fixed
+- Fixed an error in the notebook feature related to juliaup channel comparisons ([#4070](https://github.com/julia-vscode/julia-vscode/pull/4070))
+- Fixed a number of crash report errors in the documentation browser, workspace view, and weave feature ([#4071](https://github.com/julia-vscode/julia-vscode/pull/4071))
+
+## [1.206.0] - 2026-03-31
+### Added
+- Package version tagging now supports release notes ([#4048](https://github.com/julia-vscode/julia-vscode/pull/4048))
+
+### Changed
+- Reduced the amount of telemetry data the extension sends ([#4069](https://github.com/julia-vscode/julia-vscode/pull/4069))
+
+### Fixed
+- Errors thrown from event handlers now produce correct telemetry ([#4068](https://github.com/julia-vscode/julia-vscode/pull/4068))
+
+## [1.204.0] - 2026-03-31
+### Changed
+- Updated to the new test item controller protocol ([#4066](https://github.com/julia-vscode/julia-vscode/pull/4066))
+
+## [1.203.0] - 2026-03-26
+### Fixed
+- Revamped crash handling for the test item controller so failures surface more reliably ([#4065](https://github.com/julia-vscode/julia-vscode/pull/4065))
+
+## [1.201.0] - 2026-03-24
+### Added
+- Stack traces are now attached to test failure messages ([ca5e181b](https://github.com/julia-vscode/julia-vscode/commit/ca5e181b4d662db2da57dd2bdfd1cc27303dc8c8))
+
+### Fixed
+- Fixed a race condition where user REPL configuration (e.g. `auto_insert_closing_bracket`) set in `startup.jl` via `atreplinit` could be overwritten ([#4063](https://github.com/julia-vscode/julia-vscode/pull/4063))
+
+## [1.199.0] - 2026-03-19
+### Added
+- A separate test profile is now created for each installed Juliaup channel ([#4061](https://github.com/julia-vscode/julia-vscode/pull/4061))
+
+## [1.196.0] - 2026-03-16
+### Fixed
+- Code evaluation is now more robust against unexpected errors ([#4056](https://github.com/julia-vscode/julia-vscode/pull/4056))
+
+### Changed
+- Extension activation is now slightly faster ([#4060](https://github.com/julia-vscode/julia-vscode/pull/4060))
+
+## [1.193.0] - 2026-03-11
+### Changed
+- We're now showing a status bar notification during slow operations like installing packages via `Julia: Run Package Command` or when installing Julia/JuliaUp ([#4051](https://github.com/julia-vscode/julia-vscode/pull/4051))
+
+### Fixed
+- Improved fallback behaviour when Julia is not on PATH but juliaup is found ([#4054](https://github.com/julia-vscode/julia-vscode/pull/4054))
+
+## [1.191.0] - 2026-03-10
+### Fixed
+- Improved test item cancellation behaviour ([#4050](https://github.com/julia-vscode/julia-vscode/pull/4050))
+
+## [1.190.0] - 2026-03-10
+### Added
+- The extension now provides a few basic [language model tools](https://code.visualstudio.com/api/references/vscode-api#lm) for other extensions to interface with ([#4044](https://github.com/julia-vscode/julia-vscode/pull/4044))
+- The new `julia.plots.defaultMimeType` setting now allows toggling between `image/png` and `image/svg+xml` as the preferred MIME type for plots ([#4045](https://github.com/julia-vscode/julia-vscode/pull/4045))
+
+### Fixed
+- REPL startup should now be substantially faster ([#4049](https://github.com/julia-vscode/julia-vscode/pull/4049), [JSONRPC#94](https://github.com/julia-vscode/JSONRPC.jl/pull/94), [DebugAdapter#116](https://github.com/julia-vscode/DebugAdapter.jl/pull/116))
+
+## [1.189.0] - 2026-03-02
+### Changed
+- The debugger now has better defaults for the list of compiled items ([#4038](https://github.com/julia-vscode/julia-vscode/pull/4038))
+- Users will now only get one modal dialogue if installation of required juliaup channels or julia is cancelled ([#4039](https://github.com/julia-vscode/julia-vscode/pull/4039))
+
+### Fixed
+- Stopped printing deprecation warnings when recursively setting modules as interpreted or compiled ([DebugAdapter.jl#115](https://github.com/julia-vscode/DebugAdapter.jl/pull/115))
+
+## [1.188.0] - 2026-02-25
+### Changed
+- Removed the docstring highlighting introduced in 1.154 based on community feedback ([#4034](https://github.com/julia-vscode/julia-vscode/pull/4034))
+
+### Fixed
+- Remove winget store fallback for juliaup installation, as it was identical to the manual appx installation ([#4033](https://github.com/julia-vscode/julia-vscode/pull/4033))
+- Prevent TOML files from being linted by the language server ([LanguageServer.jl#1378](https://github.com/julia-vscode/LanguageServer.jl/pull/1378))
+- Improved robustness of the missing reference getfield check ([StaticLint.jl#410](https://github.com/julia-vscode/StaticLint.jl/pull/410))
+
+## [1.187.0] - 2026-02-19
+### Fixed
+- Fixed another language server crash caused by the the loop iterator check introduced in 1.183 ([StaticLint.jl#409](https://github.com/julia-vscode/StaticLint.jl/pull/409))
+
+## [1.186.0] - 2026-02-19
+### Added
+- The `julia.environmentVariables` setting can now be used to configure the environment all Julia process start with ([#4031](https://github.com/julia-vscode/julia-vscode/pull/4031))
+
+### Changed
+- The juliaup auto installer now uses `wget` by default (on Linux, with a fallback to `curl`) and tries the app installer and winget stores on Windows if the Microsoft store installation fails ([#4030](https://github.com/julia-vscode/julia-vscode/pull/4030))
+
+## [1.185.0] - 2026-02-15
+### Fixed
+- Fixed a language server crash caused by the the loop iterator check introduced in 1.183 ([StaticLint.jl#408](https://github.com/julia-vscode/StaticLint.jl/pull/408))
+
+## [1.184.0] - 2026-02-13
+### Fixed
+- Reverted an invalid parser fix ([CSTParser.jl#401](https://github.com/julia-vscode/CSTParser.jl/pull/401))
+
+## [1.183.0] - 2026-02-13
+### Added
+- Added inline debugging support for cells (e.g. delimited by `##`) in Julia documents and Julia Markdown documents ([#4011](https://github.com/julia-vscode/julia-vscode/pull/4011))
+
+### Changed
+- Support version-specific Manifest files ([LanguageServer.jl#1376](https://github.com/julia-vscode/LanguageServer.jl/pull/1376), [SymbolServer.jl#303](https://github.com/julia-vscode/SymbolServer.jl/pull/303), [JuliaWorkspaces.jl#56](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/56))
+- Allow optional `code` argument in launch/attach args for inline debugging ([DebugAdapter.jl#114](https://github.com/julia-vscode/DebugAdapter.jl/pull/114))
+
+### Fixed
+- Fix organizing imports involving `import ... as` statements ([LanguageServer.jl#1375](https://github.com/julia-vscode/LanguageServer.jl/pull/1375))
+- Improved LSInvalidFile error printing ([LanguageServer.jl#1280](https://github.com/julia-vscode/LanguageServer.jl/pull/1280))
+- Fix anonymous long-form function definitions with one or fewer non-keyword arguments ([CSTParser.jl#393](https://github.com/julia-vscode/CSTParser.jl/pull/393))
+- Run loop iterator check on inferred type ([StaticLint.jl#406](https://github.com/julia-vscode/StaticLint.jl/pull/406))
+- Harden handling of terminate request ([DebugAdapter.jl#103](https://github.com/julia-vscode/DebugAdapter.jl/pull/103))
+- Better handling for non-file URIs ([JuliaWorkspaces.jl#63](https://github.com/julia-vscode/JuliaWorkspaces.jl/pull/63))
+
+## [1.182.0] - 2026-02-10
+### Fixed
+- Addded missing `try`-`catch` in one of the juliaup flows ([#4023](https://github.com/julia-vscode/julia-vscode/pull/4023))
+- Handle `julia.exe +channel` in `executablePath` setting ([#4022](https://github.com/julia-vscode/julia-vscode/pull/4022))
+- Stop `#` being treated as a cell delimiter ([#4024](https://github.com/julia-vscode/julia-vscode/pull/4024))
+- Fix REPL crash on debugger disconnect ([DebugAdapter.jl#113](https://github.com/julia-vscode/DebugAdapter.jl/pull/113))
+
+## [1.181.0] - 2026-02-07
+### Fixed
+- Ensured that spaces in usernames don't cause issue when checking for `juliaup` ([#4018](https://github.com/julia-vscode/julia-vscode/pull/4018))
+
 ## [1.180.0] - 2026-02-06
 ### Fixed
 - Restore default folding range provider ([#4017](https://github.com/julia-vscode/julia-vscode/pull/4017))

@@ -1,7 +1,7 @@
 import * as path from 'path'
 import * as vscode from 'vscode'
 import { readFile, writeFile } from 'fs/promises'
-import { registerCommand, setContext } from '../utils'
+import { onEvent, registerCommand, setContext } from '../utils'
 import { openFile } from './results'
 
 interface ProfilerFrame {
@@ -65,25 +65,25 @@ export class ProfilerFeature {
         this.context = context
 
         this.context.subscriptions.push(
-            registerCommand('language-julia.openProfiler', () => {
-                this.show()
+            registerCommand('language-julia.openProfiler', async () => {
+                await this.show()
             }),
-            registerCommand('language-julia.nextProfile', () => {
-                this.next()
+            registerCommand('language-julia.nextProfile', async () => {
+                await this.next()
             }),
-            registerCommand('language-julia.previousProfile', () => {
-                this.previous()
+            registerCommand('language-julia.previousProfile', async () => {
+                await this.previous()
             }),
-            registerCommand('language-julia.deleteProfile', () => {
-                this.delete()
+            registerCommand('language-julia.deleteProfile', async () => {
+                await this.delete()
             }),
-            registerCommand('language-julia.deleteAllProfiles', () => {
-                this.deleteAll()
+            registerCommand('language-julia.deleteAllProfiles', async () => {
+                await this.deleteAll()
             }),
-            registerCommand('language-julia.saveProfileToFile', () => {
-                this.saveToFile()
+            registerCommand('language-julia.saveProfileToFile', async () => {
+                await this.saveToFile()
             }),
-            vscode.window.onDidChangeVisibleTextEditors((editors) => this.refreshInlineTrace(editors))
+            onEvent(vscode.window.onDidChangeVisibleTextEditors, (editors) => this.refreshInlineTrace(editors))
         )
     }
 
@@ -98,12 +98,21 @@ export class ProfilerFeature {
     setInlineTrace(profile: Record<string, ProfilerFrame>) {
         this.clearInlineTrace()
 
+        let root = profile[this.selection]
+        if (!root) {
+            const fallbackSelection = Object.keys(profile)[0]
+            if (fallbackSelection === undefined) {
+                return
+            }
+            this.selection = fallbackSelection
+            root = profile[fallbackSelection]
+        }
+
         this.decoration = vscode.window.createTextEditorDecorationType({
             rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
             isWholeLine: true,
         })
 
-        const root = profile[this.selection]
         this.buildInlineTraceElements(root, root.count)
 
         this.refreshInlineTrace(vscode.window.visibleTextEditors)
@@ -216,7 +225,8 @@ export class ProfilerFeature {
             isProfilerPaneReady = resolve
         })
 
-        const messageHandler = this.panel.webview.onDidReceiveMessage(
+        const messageHandler = onEvent(
+            this.panel.webview.onDidReceiveMessage,
             (message: { type: string; node?: ProfilerFrame; selection?: string }) => {
                 if (message.type === 'open') {
                     openFile(
@@ -241,12 +251,12 @@ export class ProfilerFeature {
 
         await loadedPromise
 
-        const viewStateListener = this.panel.onDidChangeViewState(({ webviewPanel }) => {
+        const viewStateListener = onEvent(this.panel.onDidChangeViewState, ({ webviewPanel }) => {
             this.context.globalState.update('juliaProfilerViewColumn', webviewPanel.viewColumn)
             setContext(profilerContextKey, webviewPanel.active)
         })
 
-        this.panel.onDidDispose(() => {
+        onEvent(this.panel.onDidDispose, () => {
             viewStateListener.dispose()
             messageHandler.dispose()
             setContext(profilerContextKey, false)
@@ -408,7 +418,7 @@ export class ProfilerFeature {
         }
         const jsProfileScript = await readFile(this.profileViewerJSPath())
         const jsProfileDataUrl = 'data:text/javascript;base64,' + btoa(jsProfileScript.toString())
-        writeFile(
+        await writeFile(
             savePath.fsPath,
             `
         <!DOCTYPE html>
@@ -449,30 +459,30 @@ export class ProfilerFeature {
         )
     }
 
-    previous() {
+    async previous() {
         if (this.currentProfileIndex > 0) {
             this.currentProfileIndex -= 1
-            this.show()
+            await this.show()
         }
     }
 
-    next() {
+    async next() {
         if (this.currentProfileIndex < this.profiles.length - 1) {
             this.currentProfileIndex += 1
-            this.show()
+            await this.show()
         }
     }
 
-    delete() {
+    async delete() {
         this.profiles.splice(this.currentProfileIndex, 1)
         this.currentProfileIndex = Math.min(this.currentProfileIndex + 1, this.profiles.length - 1)
-        this.show()
+        await this.show()
     }
 
-    deleteAll() {
+    async deleteAll() {
         this.profiles = []
         this.currentProfileIndex = 0
-        this.show()
+        await this.show()
     }
 
     get profileCount() {

@@ -152,7 +152,7 @@ function on_pkg_load(pkg)
         global _get_label = (x, col) -> try
             return DataAPI.colmetadata(x, col, "label"; style = false)
         catch err
-            @debug "Could not get column label for $col" exception=(err, catch_backtrace())
+            @_debug "Could not get column label for $col" exception=(err, catch_backtrace())
             return nothing
         end
     elseif pkg.uuid == observables_uuid
@@ -257,7 +257,7 @@ function showtable(table::T, title = "") where {T}
     end
 end
 
-function get_table_data_request(conn, params::GetTableDataRequest, token)
+function get_table_data_request(conn, params::GetTableDataRequest, @nospecialize(token))
     try
         _get_table_data_request(conn, params::GetTableDataRequest, token)
     catch err
@@ -265,7 +265,7 @@ function get_table_data_request(conn, params::GetTableDataRequest, token)
     end
 end
 
-function _get_table_data_request(conn, params::GetTableDataRequest, token)
+function _get_table_data_request(conn, params::GetTableDataRequest, @nospecialize(token))
     id = UUID(params.id)
     if !haskey(TABLES, id)
         return JSONRPC.JSONRPCError(-32600, "Table not found.", nothing)

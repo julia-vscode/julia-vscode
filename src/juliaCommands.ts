@@ -2,7 +2,7 @@ import * as vscode from 'vscode'
 
 import { registerCommand } from './utils'
 import * as jlpkgenv from './jlpkgenv'
-import { ExecutableFeature } from './executables'
+import { ExecutableFeature, JuliaNotFoundError } from './executables'
 import { TaskRunner } from './taskRunnerTerminal'
 
 export class JuliaCommands {
@@ -58,26 +58,25 @@ export class JuliaCommands {
             pkg"${cmd}"`,
             cmd,
             env,
-            `Julia: ${cmd}`,
             { JULIA_PKG_PRECOMPILE_AUTO: '0' }
         )
     }
 
-    private async runCommand(
-        cmd: string,
-        pkgCmd?: string,
-        juliaEnv?: string,
-        name?: string,
-        processEnv?: { [key: string]: string }
-    ) {
-        const juliaExecutable = await this.juliaExecutableFeature.getExecutable()
+    private async runCommand(cmd: string, pkgCmd?: string, juliaEnv?: string, processEnv?: { [key: string]: string }) {
+        let juliaExecutable
+        try {
+            juliaExecutable = await this.juliaExecutableFeature.getExecutable()
+        } catch (err) {
+            if (err instanceof JuliaNotFoundError) {
+                // Already surfaced by `ExecutableFeature`; report failure to the caller.
+                return false
+            }
+            throw err
+        }
         const args = [...juliaExecutable.args]
 
         if (!juliaEnv) {
             juliaEnv = await jlpkgenv.getAbsEnvPath()
-        }
-        if (!name) {
-            name = 'Run Command'
         }
 
         args.push(`--project=${juliaEnv}`, '-e', cmd)

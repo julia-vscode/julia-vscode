@@ -2,7 +2,7 @@
     "name": "language-julia",
     "displayName": "Julia",
     "description": "Julia Language Support",
-    "version": "1.180.0",
+    "version": "1.251.0",
     "preview": false,
     "publisher": "julialang",
     "engines": {
@@ -40,6 +40,37 @@
     ],
     "main": "./dist/extension",
     "contributes": {
+        "icons": {
+            "julia-logo": {
+                "description": "Julia logo",
+                "default": {
+                    "fontPath": "./images/julia-icons.woff",
+                    "fontCharacter": "\\E900"
+                }
+            }
+        },
+        "languages": [
+            {
+                "id": "julia",
+                "aliases": [
+                    "Julia",
+                    "julia"
+                ],
+                "extensions": [
+                    ".jl"
+                ]
+            },
+            {
+                "id": "juliamarkdown",
+                "aliases": [
+                    "Julia Markdown",
+                    "juliamarkdown"
+                ],
+                "extensions": [
+                    ".jmd"
+                ]
+            }
+        ],
         "grammars": [
             {
                 "language": "julia",
@@ -60,13 +91,6 @@
                 "embeddedLanguages": {
                     "meta.embedded.block.julia": "julia"
                 }
-            },
-            {
-                "scopeName": "source.docstring.julia",
-                "path": "./syntaxes/juliadocstring.json",
-                "injectTo": [
-                    "source.julia"
-                ]
             }
         ],
         "commands": [
@@ -74,10 +98,6 @@
                 "command": "language-julia.newJuliaFile",
                 "title": "Julia: New Julia File",
                 "shortTitle": "Julia File"
-            },
-            {
-                "command": "language-julia.refreshLanguageServer",
-                "title": "Julia: Re-Index Language Server Cache"
             },
             {
                 "command": "language-julia.restartLanguageServer",
@@ -123,9 +143,39 @@
                 "icon": "$(debug-stop)"
             },
             {
+                "command": "language-julia.startTestController",
+                "title": "Julia: Start Test Controller",
+                "icon": "$(debug-start)"
+            },
+            {
                 "command": "language-julia.stopTestController",
                 "title": "Julia: Stop Test Controller",
                 "icon": "$(debug-stop)"
+            },
+            {
+                "command": "language-julia.restartTestController",
+                "title": "Julia: Restart Test Controller",
+                "icon": "$(debug-restart)"
+            },
+            {
+                "command": "language-julia.removeTestProcess",
+                "title": "Julia: Remove Test Process",
+                "icon": "$(close)"
+            },
+            {
+                "command": "language-julia.saveTestProcessLog",
+                "title": "Julia: Save Test Process Log",
+                "icon": "$(save)"
+            },
+            {
+                "command": "language-julia.showTestProcessLog",
+                "title": "Julia: Show Test Process Log",
+                "icon": "$(output)"
+            },
+            {
+                "command": "language-julia.clearTerminatedTestProcesses",
+                "title": "Julia: Clear Terminated Test Processes",
+                "icon": "$(clear-all)"
             },
             {
                 "command": "language-julia.disconnectREPL",
@@ -162,10 +212,6 @@
                 "title": "Julia: Interrupt Execution",
                 "icon": "$(debug-pause)",
                 "enablement": "julia.isEvaluating"
-            },
-            {
-                "command": "language-julia.toggleLinter",
-                "title": "Julia: Toggle Linter"
             },
             {
                 "command": "language-julia.weave-open-preview",
@@ -277,31 +323,43 @@
             },
             {
                 "command": "language-julia.moveCellUp",
-                "title": "Julia: Move to Previous Cell"
+                "title": "Julia: Move to Previous Cell",
+                "icon": "$(arrow-up)"
             },
             {
                 "command": "language-julia.moveCellDown",
-                "title": "Julia: Move to Next Cell"
+                "title": "Julia: Move to Next Cell",
+                "icon": "$(arrow-down)"
             },
             {
                 "command": "language-julia.selectCell",
-                "title": "Julia: Select Code Cell"
+                "title": "Julia: Select Code Cell",
+                "icon": "$(selection)"
             },
             {
                 "command": "language-julia.executeCell",
-                "title": "Julia: Execute Code Cell in REPL"
+                "title": "Julia: Execute Code Cell in REPL",
+                "icon": "$(run)"
             },
             {
                 "command": "language-julia.executeCellAndMove",
-                "title": "Julia: Execute Code Cell in REPL and Move"
+                "title": "Julia: Execute Code Cell in REPL and Move",
+                "icon": "$(run)"
             },
             {
                 "command": "language-julia.executeCurrentAndBelowCells",
-                "title": "Julia: Execute Current and Below Code Cells in REPL"
+                "title": "Julia: Execute Current and Below Code Cells in REPL",
+                "icon": "$(run-below)"
             },
             {
                 "command": "language-julia.executeAboveCells",
-                "title": "Julia: Execute Above Code Cells in REPL"
+                "title": "Julia: Execute Above Code Cells in REPL",
+                "icon": "$(run-above)"
+            },
+            {
+                "command": "language-julia.debugCell",
+                "title": "Julia: Debug Code Cell",
+                "icon": "$(debug-alt)"
             },
             {
                 "command": "language-julia.showInVSCode",
@@ -476,6 +534,11 @@
             ],
             "editor/title": [
                 {
+                    "command": "language-julia.saveTestProcessLog",
+                    "when": "activeWebviewPanelId == 'julia-testprocess-log'",
+                    "group": "navigation"
+                },
+                {
                     "command": "language-julia.browse-back-documentation",
                     "when": "juliaDocumentationPaneActive",
                     "group": "navigation@-2"
@@ -614,8 +677,28 @@
                     "group": "inline"
                 },
                 {
+                    "command": "language-julia.startTestController",
+                    "when": "view == REPLVariables && viewItem == juliatestcontroller-stopped",
+                    "group": "inline"
+                },
+                {
+                    "command": "language-julia.restartTestController",
+                    "when": "view == REPLVariables && viewItem == juliatestcontroller-running",
+                    "group": "inline"
+                },
+                {
                     "command": "language-julia.stopTestController",
-                    "when": "view == REPLVariables && viewItem == juliatestcontroller",
+                    "when": "view == REPLVariables && viewItem == juliatestcontroller-running",
+                    "group": "inline"
+                },
+                {
+                    "command": "language-julia.removeTestProcess",
+                    "when": "view == REPLVariables && viewItem == juliatestprocess-terminated",
+                    "group": "inline"
+                },
+                {
+                    "command": "language-julia.clearTerminatedTestProcesses",
+                    "when": "view == REPLVariables && viewItem == juliatestprocessgroup-terminated",
                     "group": "inline"
                 },
                 {
@@ -723,6 +806,26 @@
             ],
             "commandPalette": [
                 {
+                    "command": "language-julia.stopTestProcess",
+                    "when": "false"
+                },
+                {
+                    "command": "language-julia.showTestProcessLog",
+                    "when": "false"
+                },
+                {
+                    "command": "language-julia.removeTestProcess",
+                    "when": "false"
+                },
+                {
+                    "command": "language-julia.clearTerminatedTestProcesses",
+                    "when": "false"
+                },
+                {
+                    "command": "language-julia.saveTestProcessLog",
+                    "when": "activeWebviewPanelId == 'julia-testprocess-log'"
+                },
+                {
                     "command": "language-julia.restartKernel",
                     "when": "false"
                 },
@@ -737,6 +840,50 @@
                 {
                     "command": "language-julia.hideModules",
                     "when": "false"
+                },
+                {
+                    "command": "language-julia.runAndDebugCell",
+                    "when": "false"
+                },
+                {
+                    "command": "language-julia.showInVSCode",
+                    "when": "false"
+                },
+                {
+                    "command": "language-julia.workspaceGoToFile",
+                    "when": "false"
+                },
+                {
+                    "command": "language-julia.moveCellUp",
+                    "when": "editorLangId in julia.supportedLanguageIds"
+                },
+                {
+                    "command": "language-julia.moveCellDown",
+                    "when": "editorLangId in julia.supportedLanguageIds"
+                },
+                {
+                    "command": "language-julia.selectCell",
+                    "when": "editorLangId in julia.supportedLanguageIds"
+                },
+                {
+                    "command": "language-julia.executeCell",
+                    "when": "editorLangId in julia.supportedLanguageIds"
+                },
+                {
+                    "command": "language-julia.executeCellAndMove",
+                    "when": "editorLangId in julia.supportedLanguageIds"
+                },
+                {
+                    "command": "language-julia.executeCurrentAndBelowCells",
+                    "when": "editorLangId in julia.supportedLanguageIds"
+                },
+                {
+                    "command": "language-julia.executeAboveCells",
+                    "when": "editorLangId in julia.supportedLanguageIds"
+                },
+                {
+                    "command": "language-julia.debugCell",
+                    "when": "editorLangId in julia.supportedLanguageIds"
                 }
             ],
             "file/newFile": [
@@ -881,6 +1028,15 @@
                     "markdownDescription": "Points to the Julia executable. This can either be an absolute path, an executable on your PATH, or a juliaup channel (valid formats `julia +$channel`, `+$channel`).",
                     "scope": "machine-overridable"
                 },
+                "julia.environmentVariables": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    },
+                    "default": {},
+                    "markdownDescription": "Environment variables that are added to the Julia executable's environment for every Julia process started by this extension. Variables defined here will be merged with (and usually override) the default process environment, but various environment variables will get overridden for some processes for stability reasons.",
+                    "scope": "machine"
+                },
                 "julia.juliaup.install.hint": {
                     "type": "boolean",
                     "default": true,
@@ -897,79 +1053,6 @@
                     "default": true,
                     "markdownDescription": "If enabled and a custom Juliaup server is set via `julia.juliaup.server`, Juliaup related configuration will be stored in a server-scoped directory. If the `JULIAUP_DEPOT_PATH` environment variable is set, this setting has no effect.",
                     "scope": "language-overridable"
-                },
-                "julia.lint.run": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Run the linter on active files."
-                },
-                "julia.lint.missingrefs": {
-                    "type": "string",
-                    "default": "none",
-                    "enum": [
-                        "none",
-                        "symbols",
-                        "all"
-                    ],
-                    "description": "Highlight unknown symbols. The `symbols` option will not mark unknown fields."
-                },
-                "julia.lint.disabledDirs": {
-                    "type": "array",
-                    "default": [
-                        "docs",
-                        "test"
-                    ],
-                    "markdownDescription": "Specifies sub-directories in [a package directory](https://docs.julialang.org/en/v1/manual/code-loading/#Package-directories-1) where only basic linting is. This drastically lowers the chance for false positives."
-                },
-                "julia.lint.call": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "This compares call signatures against all known methods for the called function. Calls with too many or too few arguments, or unknown keyword parameters are highlighted."
-                },
-                "julia.lint.iter": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Check iterator syntax of loops. Will identify, for example, attempts to iterate over single values."
-                },
-                "julia.lint.nothingcomp": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Check for use of `==` rather than `===` when comparing against `nothing`."
-                },
-                "julia.lint.constif": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Check for constant conditionals in if statements that result in branches never being reached."
-                },
-                "julia.lint.lazy": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Check for deterministic lazy boolean operators."
-                },
-                "julia.lint.datadecl": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Check variables used in type declarations are datatypes."
-                },
-                "julia.lint.typeparam": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Check parameters declared in `where` statements or datatype declarations are used."
-                },
-                "julia.lint.modname": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Check submodule names do not shadow their parent's name."
-                },
-                "julia.lint.pirates": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Check for type piracy - the overloading of external functions with methods specified for external datatypes. 'External' here refers to imported code."
-                },
-                "julia.lint.useoffuncargs": {
-                    "type": "boolean",
-                    "default": true,
-                    "description": "Check that all declared arguments are used within the function body."
                 },
                 "julia.enableCrashReporter": {
                     "type": [
@@ -1014,6 +1097,26 @@
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Enable CodeLens for showing run actions above cells delimited by `#julia.cellDelimiters#`."
+                },
+                "julia.cellCodeLens.run": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the `Run` CodeLens action for cells delimited by `#julia.cellDelimiters#`."
+                },
+                "julia.cellCodeLens.above": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the `Above` CodeLens action for cells delimited by `#julia.cellDelimiters#`."
+                },
+                "julia.cellCodeLens.below": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the `Below` CodeLens action for cells delimited by `#julia.cellDelimiters#`."
+                },
+                "julia.cellCodeLens.debug": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show the `Debug` CodeLens action for cells delimited by `#julia.cellDelimiters#`."
                 },
                 "julia.useCellHighlighting": {
                     "type": "boolean",
@@ -1085,14 +1188,33 @@
                         "null"
                     ],
                     "default": null,
-                    "description": "Download symbol server cache files from GitHub.",
+                    "markdownDescription": "Download symbol server cache files from `julia.symbolserverUpstream`.",
                     "scope": "application"
                 },
                 "julia.symbolserverUpstream": {
                     "type": "string",
-                    "default": "https://www.julia-vscode.org/symbolcache",
+                    "default": "https://symbolcache.julialang.net",
                     "description": "Symbol server cache download URL.",
                     "scope": "application"
+                },
+                "julia.enableDynamicIndexing": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Whether to use local package indexing. Disable for potentially reduced functionality with lower resource usage.",
+                    "scope": "window"
+                },
+                "julia.maxConcurrentIndexingProcesses": {
+                    "type": "integer",
+                    "default": 4,
+                    "minimum": 0,
+                    "description": "Maximum number of concurrently running environment-indexing child processes. Set to 0 for no limit.",
+                    "scope": "window"
+                },
+                "julia.enableWorkspaceEnvironmentResolution": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Whether to auto-resolve environments in the workspace, for example a `docs/Project.toml` that has no Manifest.toml. Resolution runs Pkg in a background child process and may access the network. If false, only environments with a Manifest.toml are considered. Changing this requires a restart of the language server.",
+                    "scope": "window"
                 },
                 "julia.NumThreads": {
                     "type": [
@@ -1134,11 +1256,11 @@
                 "julia.cellDelimiters": {
                     "type": "array",
                     "default": [
-                        "^\\s?#\\s#+",
+                        "^[ \\t]?#[ \\t]#+",
                         "^##(?!#)",
-                        "^#(\\s?)%%",
-                        "^##(\\s?)-",
-                        "^##(\\s?)\\+"
+                        "^#([ \\t]?)%%",
+                        "^##([ \\t]?)-",
+                        "^##([ \\t]?)\\+"
                     ],
                     "description": "Cell delimiter regular expressions for Julia files."
                 },
@@ -1249,64 +1371,7 @@
                 "julia.debuggerDefaultCompiled": {
                     "type": "array",
                     "default": [
-                        "Base.",
-                        "-Base.!",
-                        "-Base.|>",
-                        "-Base.all",
-                        "-Base.all!",
-                        "-Base.any",
-                        "-Base.any!",
-                        "-Base.cd",
-                        "-Base.iterate",
-                        "-Base.collect",
-                        "-Base.collect_similar",
-                        "-Base._collect",
-                        "-Base.collect_to!",
-                        "-Base.collect_to_with_first!",
-                        "-Base.filter",
-                        "-Base.filter!",
-                        "-Base.foreach",
-                        "-Base.findall",
-                        "-Base.findfirst",
-                        "-Base.findlast",
-                        "-Base.findnext",
-                        "-Base.findprev",
-                        "-Base.Generator",
-                        "-Base.map",
-                        "-Base.map!",
-                        "-Base.maximum!",
-                        "-Base.minimum!",
-                        "-Base.mktemp",
-                        "-Base.mktempdir",
-                        "-Base.open",
-                        "-Base.prod!",
-                        "-Base.redirect_stderr",
-                        "-Base.redirect_stdin",
-                        "-Base.redirect_stdout",
-                        "-Base.reenable_sigint",
-                        "-Base.setindex!",
-                        "-Base.setprecision",
-                        "-Base.setrounding",
-                        "-Base.show",
-                        "-Base.sprint",
-                        "-Base.sum",
-                        "-Base.sum!",
-                        "-Base.task_local_storage",
-                        "-Base.timedwait",
-                        "-Base.withenv",
-                        "-Base.Broadcast",
-                        "Core",
-                        "Core.Compiler.",
-                        "Core.IR",
-                        "Core.Intrinsics",
-                        "DelimitedFiles",
-                        "Distributed",
-                        "LinearAlgebra.",
-                        "Serialization",
-                        "Statistics",
-                        "-Statistics.mean",
-                        "SparseArrays",
-                        "Mmap"
+                        "ALL_MODULES_EXCEPT_MAIN"
                     ],
                     "description": "Functions or modules that are set to compiled mode when setting the defaults.",
                     "scope": "window"
@@ -1321,6 +1386,15 @@
                     "type": "string",
                     "description": "Default directory for saving plots. Can either be relative to the current workspace or absolute.",
                     "scope": "window"
+                },
+                "julia.plots.defaultMimeType": {
+                    "type": "string",
+                    "default": "image/png",
+                    "enum": [
+                        "image/png",
+                        "image/svg+xml"
+                    ],
+                    "description": "Default MIME type for plots. Determines whether plots are rendered as PNG or SVG by default."
                 },
                 "julia.workspace.showModules": {
                     "type": "boolean",
@@ -1578,68 +1652,197 @@
                     "highContrastLight": "#4063dd32"
                 }
             }
+        ],
+        "languageModelTools": [
+            {
+                "name": "run-julia-code",
+                "displayName": "Run Julia Code",
+                "toolReferenceName": "runJuliaCode",
+                "canBeReferencedInPrompt": true,
+                "icon": "$(play)",
+                "tags": [
+                    "julia",
+                    "repl",
+                    "code-execution"
+                ],
+                "modelDescription": "Run Julia code in the Julia REPL and return the output. Use this tool when the user asks to execute, run, or evaluate Julia code, perform calculations using Julia, interact with a Julia session, or when a task would benefit from running Julia code. The code is executed in the currently active Julia REPL session, which preserves state between invocations (variables, loaded packages, etc.). Returns the printed output or error message from the execution.",
+                "userDescription": "Execute Julia code in the active REPL and return the output.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "code": {
+                            "type": "string",
+                            "description": "The Julia code to execute in the REPL. Can be a single expression or multiple statements. The REPL session persists state between calls, so previously defined variables and loaded packages remain available."
+                        }
+                    },
+                    "required": [
+                        "code"
+                    ]
+                }
+            },
+            {
+                "name": "restart-julia-repl",
+                "displayName": "Restart Julia REPL",
+                "toolReferenceName": "restartJuliaRepl",
+                "canBeReferencedInPrompt": true,
+                "icon": "$(debug-restart)",
+                "tags": [
+                    "julia",
+                    "repl",
+                    "restart"
+                ],
+                "modelDescription": "Restart the Julia REPL. Use this tool when the user asks to restart, reset, or reinitialize their Julia session. This will stop the current REPL and start a fresh one, clearing all state including defined variables, loaded packages, and module definitions.",
+                "userDescription": "Restart the Julia REPL, clearing all session state.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "stop-julia-repl",
+                "displayName": "Stop Julia REPL",
+                "toolReferenceName": "stopJuliaRepl",
+                "canBeReferencedInPrompt": true,
+                "icon": "$(debug-stop)",
+                "tags": [
+                    "julia",
+                    "repl",
+                    "stop"
+                ],
+                "modelDescription": "Stop the Julia REPL. Use this tool when the user asks to stop, kill, terminate, or shut down the Julia REPL session. This terminates the process without starting a new one. All session state will be lost.",
+                "userDescription": "Stop the Julia REPL, terminating the current session.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "interrupt-julia-execution",
+                "displayName": "Interrupt Julia Execution",
+                "toolReferenceName": "interruptJulia",
+                "canBeReferencedInPrompt": true,
+                "icon": "$(debug-pause)",
+                "tags": [
+                    "julia",
+                    "repl",
+                    "interrupt"
+                ],
+                "modelDescription": "Interrupt the currently running Julia computation. Use this tool when a Julia execution is taking too long, appears to be stuck, or the user asks to cancel or abort a running computation. This sends an interrupt signal without killing the REPL, so session state is preserved.",
+                "userDescription": "Interrupt a running Julia computation without killing the REPL.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            {
+                "name": "change-julia-environment",
+                "displayName": "Change Julia Environment",
+                "toolReferenceName": "changeJuliaEnvironment",
+                "canBeReferencedInPrompt": true,
+                "icon": "$(folder)",
+                "tags": [
+                    "julia",
+                    "environment",
+                    "package"
+                ],
+                "modelDescription": "Change the active Julia package environment. Use this tool when the user asks to switch, activate, or change their Julia project environment. Provide the path to the directory containing the Project.toml file.",
+                "userDescription": "Switch the active Julia package environment.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "envPath": {
+                            "type": "string",
+                            "description": "The path to the directory containing the Project.toml file for the environment to activate."
+                        }
+                    },
+                    "required": [
+                        "envPath"
+                    ]
+                }
+            }
         ]
     },
     "scripts": {
-        "vscode:prepublish": "npm run bundle",
-        "bundle": "esbuild ./src/extension.ts --bundle --outdir=./dist --external:vscode --external:applicationinsights-native-metrics --external:@opentelemetry/instrumentation --external:@azure/opentelemetry-instrumentation-azure-sdk --format=cjs --platform=node --minify --sourcemap",
+        "vscode:prepublish": "npm run package",
+        "check-types": "tsc --noEmit",
+        "compile": "npm run check-types && node esbuild.mjs",
+        "compile-tests": "tsc -p . --outDir out",
+        "watch": "npm-run-all -p watch:*",
+        "watch:esbuild": "node esbuild.mjs --watch",
+        "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
+        "bundle": "node esbuild.mjs --production",
+        "package": "npm run check-types && node esbuild.mjs --production",
+        "pretest": "npm run compile-tests",
+        "test": "vscode-test",
         "eslint": "eslint --ext .ts --fix .",
         "eslint-dry-run": "eslint --ext .ts --fix-dry-run .",
         "format": "prettier --write .",
-        "compile": "tsc -p ./",
-        "compile-dry-run": "tsc -p ./ --noEmit --pretty",
-        "watch": "tsc -watch -p ./",
-        "test": "vscode-test",
         "initialsetup": "npm i && git submodule init && git submodule update",
-        "update2latest": "git pull && git submodule init && git submodule update && npm install --no-save && npm run compile && npm run webpack",
-        "package": "vsce package",
-        "updatedeps": "npm run compile && node ./out/scripts/updateDeps.js",
+        "update2latest": "git pull && git submodule init && git submodule update && npm install --no-save && npm run compile && npm run bundle",
+        "vsce-package": "vsce package",
+        "vendor-xterm": "node scripts/vendor-xterm.mjs",
+        "generate-icon-font": "node scripts/generate-icon-font.mjs",
+        "update-all-deps": "npx tsx -e \"import('./src/scripts/updateDeps').then(m => m.default.updateDeps()).catch(e => { console.error(e); process.exit(1) })\"",
+        "update-julia-environments": "npx tsx -e \"import('./src/scripts/updateDeps').then(m => m.default.updateEnvs()).catch(e => { console.error(e); process.exit(1) })\"",
+        "update-julia-packages": "npx tsx -e \"import('./src/scripts/updateDeps').then(m => m.default.updateJuliaPackages()).catch(e => { console.error(e); process.exit(1) })\"",
         "tagminor": "npm version minor && git push --tags && git push",
-        "tagmajor": "npm version major && git push --tags && git push"
+        "tagmajor": "npm version major && git push --tags && git push",
+        "install-extension-locally": "vsce package --pre-release -o language-julia-dev-version.vsix && code --force --install-extension language-julia-dev-version.vsix"
     },
     "dependencies": {
+        "@opentelemetry/api": "^1.9.1",
+        "@opentelemetry/api-logs": "^0.218.0",
+        "@opentelemetry/exporter-logs-otlp-http": "^0.218.0",
+        "@opentelemetry/exporter-trace-otlp-http": "^0.218.0",
+        "@opentelemetry/resources": "^2.7.1",
+        "@opentelemetry/sdk-logs": "^0.218.0",
+        "@opentelemetry/sdk-trace-base": "^2.7.1",
+        "@opentelemetry/semantic-conventions": "^1.41.1",
         "@traptitech/markdown-it-katex": "^3.6.0",
-        "@vscode/debugadapter": "^1.55.1",
-        "@vscode/debugprotocol": "^1.55.1",
+        "@vscode/debugadapter": "^1.68.0",
+        "@vscode/debugprotocol": "^1.68.0",
         "applicationinsights": "^2",
         "async-file": "^v2.0.2",
         "async-mutex": "^0.5.0",
         "await-notify": "^1.0.1",
         "fastq": "^1.19.1",
-        "lodash.isequal": "^4.5.0",
         "markdown-it": "^14.1.0",
         "markdown-it-footnote": "^4.0.0",
-        "promisify-child-process": "^4.1.1",
         "semver": "^7.3.5",
         "source-map-support": "^0.5.21",
-        "string-argv": "^0.3.1",
-        "uuid": "^11.0.3",
-        "vscode-jsonrpc": "^8.2.1",
-        "vscode-languageclient": "^9.0.0",
-        "which": "5"
+        "uuid": "^13.0.0",
+        "vscode-jsonrpc": "^9.0.1",
+        "vscode-languageclient": "^10.1.0"
     },
     "devDependencies": {
-        "@eslint/js": "^9.39.1",
+        "@eslint/js": "^10.0.1",
         "@types/lodash.isequal": "^4.5.8",
         "@types/markdown-it": "^14.1.1",
-        "@types/mocha": "^10",
-        "@types/node": "^22",
+        "@types/mocha": "^10.0.10",
+        "@types/node": "^24",
         "@types/semver": "^7.3.9",
         "@types/source-map-support": "^0.5.4",
         "@types/vscode": "1.108.0",
-        "@typescript-eslint/eslint-plugin": "^8.10.0",
-        "@typescript-eslint/parser": "^8.7.0",
-        "@vscode/test-cli": "^0.0.10",
-        "@vscode/test-electron": "^2.3.6",
-        "@vscode/vsce": "3",
-        "esbuild": "^0.27.0",
-        "eslint": "^9.39.1",
+        "@typescript-eslint/eslint-plugin": "^8.58.2",
+        "@typescript-eslint/parser": "^8.58.2",
+        "@vscode/test-cli": "^0.0.15",
+        "@vscode/test-electron": "^3.1.0",
+        "@vscode/vsce": "^3.9.0",
+        "@xterm/addon-fit": "^0.10.0",
+        "@xterm/addon-search": "^0.15.0",
+        "@xterm/xterm": "^5.5.0",
+        "esbuild": "^0.28.1",
+        "eslint": "^10.0.3",
         "eslint-config-prettier": "^10.1.8",
-        "globals": "^15.12.0",
-        "mocha": "11",
-        "prettier": "^3.6.2",
-        "ts-loader": "^9.2.8",
-        "typescript": "^5.9.3",
+        "globals": "^17.5.0",
+        "mocha": "^11",
+        "npm-run-all": "^4.1.5",
+        "prettier": "^3.8.3",
+        "svg2ttf": "6.1.0",
+        "svgicons2svgfont": "15.0.1",
+        "tsx": "^4.22.4",
+        "ttf2woff": "3.0.0",
+        "typescript": "^6.0.3",
         "typescript-eslint": "^8.46.4"
     }
 }

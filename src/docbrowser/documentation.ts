@@ -1,7 +1,7 @@
 import markdownit from 'markdown-it'
 import * as path from 'path'
 import * as vscode from 'vscode'
-import { constructCommandString, getVersionedParamsAtPosition, registerCommand } from '../utils'
+import { constructCommandString, getVersionedParamsAtPosition, onEvent, registerCommand } from '../utils'
 import { LanguageClientFeature } from '../languageClient'
 
 function openArgs(href: string) {
@@ -40,7 +40,7 @@ md.validateLink = (url) => {
     return BAD_PROTO_RE.test(str) ? (GOOD_DATA_RE.test(str) ? true : false) : true
 }
 
-md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
     const aIndex = tokens[idx].attrIndex('href')
 
     if (aIndex >= 0 && tokens[idx].attrs[aIndex][1] === '@ref' && tokens.length > idx + 1) {
@@ -51,7 +51,10 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
         const { uri, line } = openArgs(href)
         let commandUri
         if (line === undefined) {
-            commandUri = constructCommandString('vscode.open', uri)
+            commandUri =
+                uri instanceof vscode.Uri && uri.scheme === 'file'
+                    ? constructCommandString('language-julia.openFile', { path: uri.fsPath })
+                    : constructCommandString('vscode.open', uri)
         } else {
             commandUri = constructCommandString('language-julia.openFile', { path: uri, line })
         }
@@ -65,17 +68,21 @@ export function activate(context: vscode.ExtensionContext, languageClientFeature
     const provider = new DocumentationViewProvider(context, languageClientFeature)
 
     context.subscriptions.push(
-        registerCommand('language-julia.show-documentation-pane', () => provider.showDocumentationPane()),
-        registerCommand('language-julia.show-documentation', () => provider.showDocumentation()),
-        registerCommand('language-julia.browse-back-documentation', () => provider.browseBack()),
-        registerCommand('language-julia.browse-forward-documentation', () => provider.browseForward()),
-        registerCommand('language-julia.search-word', (params) => provider.findHelp(params)),
+        registerCommand('language-julia.show-documentation-pane', async () => await provider.showDocumentationPane()),
+        registerCommand('language-julia.show-documentation', async () => await provider.showDocumentation()),
+        registerCommand('language-julia.browse-back-documentation', async () => provider.browseBack()),
+        registerCommand('language-julia.browse-forward-documentation', async () => provider.browseForward()),
+        registerCommand('language-julia.search-word', async (params: { searchTerm: string }) =>
+            provider.findHelp(params)
+        ),
         vscode.window.registerWebviewViewProvider('julia-documentation', provider)
     )
 }
 
 class DocumentationViewProvider implements vscode.WebviewViewProvider {
     private view?: vscode.WebviewView
+    private resolvedViewPromise?: Promise<vscode.WebviewView>
+    private resolvedViewPromiseResolve?: (view: vscode.WebviewView) => void
 
     private backStack = Array<string>() // also keep current page
     private forwardStack = Array<string>()
@@ -87,16 +94,20 @@ class DocumentationViewProvider implements vscode.WebviewViewProvider {
 
     resolveWebviewView(view: vscode.WebviewView) {
         this.view = view
+        this.resolvedViewPromiseResolve?.(view)
+        this.resolvedViewPromise = undefined
+        this.resolvedViewPromiseResolve = undefined
 
         view.webview.options = {
             enableScripts: true,
             enableCommandUris: true,
         }
         view.webview.html = this.createWebviewHTML(
-            'Use the `language-julia.show-documentation` command in an editor or search for documentation above.'
+            'Use the `language-julia.show-documentation` command in an editor or search for documentation above.',
+            view.webview
         )
 
-        view.webview.onDidReceiveMessage((msg) => {
+        onEvent(view.webview.onDidReceiveMessage, (msg) => {
             if (msg.type === 'search') {
                 this.showDocumentationFromWord(msg.query)
             } else {
@@ -109,12 +120,32 @@ class DocumentationViewProvider implements vscode.WebviewViewProvider {
         this.showDocumentationFromWord(params.searchTerm)
     }
 
-    async showDocumentationPane() {
+    async showDocumentationPane(): Promise<vscode.WebviewView> {
+        const resolvedViewPromise = this.getResolvedView()
+
         if (this.view?.show === undefined) {
             // this forces the webview to be resolved, but changes focus:
             await vscode.commands.executeCommand('julia-documentation.focus')
         }
-        this.view.show(true)
+
+        const view = await resolvedViewPromise
+        view.show?.(true)
+
+        return view
+    }
+
+    private getResolvedView() {
+        if (this.view) {
+            return Promise.resolve(this.view)
+        }
+
+        if (!this.resolvedViewPromise) {
+            this.resolvedViewPromise = new Promise((resolve) => {
+                this.resolvedViewPromiseResolve = resolve
+            })
+        }
+
+        return this.resolvedViewPromise
     }
 
     async showDocumentationFromWord(word: string) {
@@ -123,8 +154,8 @@ class DocumentationViewProvider implements vscode.WebviewViewProvider {
             return
         }
 
-        await this.showDocumentationPane()
-        const html = this.createWebviewHTML(docAsMD)
+        const view = await this.showDocumentationPane()
+        const html = this.createWebviewHTML(docAsMD, view.webview)
         this.setHTML(html)
     }
 
@@ -153,8 +184,8 @@ class DocumentationViewProvider implements vscode.WebviewViewProvider {
         }
 
         this.forwardStack = [] // initialize forward page stack for manual search
-        await this.showDocumentationPane()
-        const html = this.createWebviewHTML(docAsMD)
+        const view = await this.showDocumentationPane()
+        const html = this.createWebviewHTML(docAsMD, view.webview)
         this.setHTML(html)
     }
 
@@ -173,31 +204,31 @@ class DocumentationViewProvider implements vscode.WebviewViewProvider {
         )
     }
 
-    createWebviewHTML(docAsMD: string) {
+    createWebviewHTML(docAsMD: string, webview: vscode.Webview) {
         const docAsHTML = md.render(docAsMD)
 
         const extensionPath = this.context.extensionPath
 
-        const googleFontscss = this.view.webview.asWebviewUri(
+        const googleFontscss = webview.asWebviewUri(
             vscode.Uri.file(path.join(extensionPath, 'libs', 'google_fonts', 'css'))
         )
-        const fontawesomecss = this.view.webview.asWebviewUri(
+        const fontawesomecss = webview.asWebviewUri(
             vscode.Uri.file(path.join(extensionPath, 'libs', 'fontawesome', 'fontawesome.min.css'))
         )
-        const solidcss = this.view.webview.asWebviewUri(
+        const solidcss = webview.asWebviewUri(
             vscode.Uri.file(path.join(extensionPath, 'libs', 'fontawesome', 'solid.min.css'))
         )
-        const brandscss = this.view.webview.asWebviewUri(
+        const brandscss = webview.asWebviewUri(
             vscode.Uri.file(path.join(extensionPath, 'libs', 'fontawesome', 'brands.min.css'))
         )
-        const documenterStylesheetcss = this.view.webview.asWebviewUri(
+        const documenterStylesheetcss = webview.asWebviewUri(
             vscode.Uri.file(path.join(extensionPath, 'libs', 'documenter', 'documenter-vscode.css'))
         )
-        const katexcss = this.view.webview.asWebviewUri(
+        const katexcss = webview.asWebviewUri(
             vscode.Uri.file(path.join(extensionPath, 'libs', 'katex', 'katex.min.css'))
         )
 
-        const webfontjs = this.view.webview.asWebviewUri(
+        const webfontjs = webview.asWebviewUri(
             vscode.Uri.file(path.join(extensionPath, 'libs', 'webfont', 'webfont.js'))
         )
 

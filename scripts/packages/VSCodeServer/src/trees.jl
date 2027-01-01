@@ -273,7 +273,7 @@ end
 
 # workspace
 
-function repl_getvariables_request(conn, params::NamedTuple{(:modules,),Tuple{Bool}}, token)
+function repl_getvariables_request(conn, params::NamedTuple{(:modules,),Tuple{Bool}}, @nospecialize(token))
     return Base.invokelatest(getvariables, params.modules)
 end
 
@@ -310,7 +310,7 @@ function getvariables(show_modules)
             #
             # printstyled("Internal Error: ", bold=true, color=Base.error_color())
             # Base.display_error(err, catch_backtrace())
-            @debug "failed to render tree item '$s'" exception=(err, catch_backtrace())
+            @_debug "failed to render tree item '$s'" exception=(err, catch_backtrace())
         end
     end
 
@@ -343,7 +343,7 @@ wsicon(::Undef) = "question"
 
 # handle lazy clicks
 
-function repl_getlazy_request(conn, params::NamedTuple{(:id,),Tuple{Int}}, token)
+function repl_getlazy_request(conn, params::NamedTuple{(:id,),Tuple{Int}}, @nospecialize(token))
     return Base.invokelatest(get_lazy, params.id)
 end
 

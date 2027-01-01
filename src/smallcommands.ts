@@ -1,34 +1,8 @@
 import * as fs from 'async-file'
 import * as path from 'path'
 import * as vscode from 'vscode'
-import * as telemetry from './telemetry'
 import { registerCommand } from './utils'
-
-function toggleLinter() {
-    telemetry.traceEvent('command-togglelinter')
-
-    const cval = vscode.workspace.getConfiguration('julia').get('lint.run', false)
-    vscode.workspace.getConfiguration('julia').update('lint.run', !cval, vscode.ConfigurationTarget.Global)
-}
-
-function applyTextEdit(we) {
-    telemetry.traceEvent('command-applytextedit')
-
-    const wse = new vscode.WorkspaceEdit()
-    for (const edit of we.documentChanges[0].edits) {
-        wse.replace(
-            we.documentChanges[0].textDocument.uri,
-            new vscode.Range(
-                edit.range.start.line,
-                edit.range.start.character,
-                edit.range.end.line,
-                edit.range.end.character
-            ),
-            edit.newText
-        )
-    }
-    vscode.workspace.applyEdit(wse)
-}
+import { handleNewCrashReportFromException } from './telemetry'
 
 // function lintPackage() {
 //     telemetry.traceEvent('command-lintpackage');
@@ -83,7 +57,12 @@ async function newJuliaFile(uri?: vscode.Uri) {
             const document = await vscode.workspace.openTextDocument(targetUri)
             await vscode.languages.setTextDocumentLanguage(document, 'julia')
             await vscode.window.showTextDocument(document)
-        } catch {
+        } catch (err) {
+            // Filesystem failures (permissions, vanished directory) are the
+            // user's environment; anything else is an extension bug.
+            if (typeof (err as NodeJS.ErrnoException)?.code !== 'string') {
+                handleNewCrashReportFromException(err, 'Extension')
+            }
             vscode.window.showErrorMessage(`Failed to create ${targetUri.fsPath}`)
         }
     } else {
@@ -96,9 +75,5 @@ async function newJuliaFile(uri?: vscode.Uri) {
 }
 
 export function activate(context: vscode.ExtensionContext) {
-    context.subscriptions.push(
-        registerCommand('language-julia.applytextedit', applyTextEdit),
-        registerCommand('language-julia.toggleLinter', toggleLinter),
-        registerCommand('language-julia.newJuliaFile', newJuliaFile)
-    )
+    context.subscriptions.push(registerCommand('language-julia.newJuliaFile', newJuliaFile))
 }

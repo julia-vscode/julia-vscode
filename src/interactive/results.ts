@@ -1,5 +1,5 @@
 import * as vscode from 'vscode'
-import { constructCommandString, registerCommand, setContext } from '../utils'
+import { constructCommandString, onEvent, registerCommand, setContext } from '../utils'
 
 const LINE_INF = 9999
 
@@ -185,36 +185,36 @@ const supportedLanguageIds = ['julia', 'juliamarkdown', 'markdown']
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         // subscriptions
-        vscode.workspace.onDidChangeTextDocument((e) => validateResults(e)),
-        vscode.window.onDidChangeVisibleTextEditors((editors) => refreshResults(editors)),
-        vscode.window.onDidChangeTextEditorSelection((changeEvent) =>
+        onEvent(vscode.workspace.onDidChangeTextDocument, (e) => validateResults(e)),
+        onEvent(vscode.window.onDidChangeVisibleTextEditors, (editors) => refreshResults(editors)),
+        onEvent(vscode.window.onDidChangeTextEditorSelection, (changeEvent) =>
             updateContextKeyForSelections(changeEvent.textEditor, changeEvent.selections)
         ),
 
         // public commands
-        registerCommand('language-julia.clearAllInlineResults', removeAll),
-        registerCommand('language-julia.clearAllInlineResultsInEditor', () =>
+        registerCommand('language-julia.clearAllInlineResults', async () => removeAll()),
+        registerCommand('language-julia.clearAllInlineResultsInEditor', async () =>
             removeAll(vscode.window.activeTextEditor)
         ),
-        registerCommand('language-julia.clearCurrentInlineResult', () => {
+        registerCommand('language-julia.clearCurrentInlineResult', async () => {
             if (vscode.window.activeTextEditor) {
                 removeCurrent(vscode.window.activeTextEditor)
             }
         }),
 
         // internal commands
-        registerCommand('language-julia.openFile', (locationArg: { path: string; line: number }) => {
-            openFile(locationArg.path, locationArg.line)
+        registerCommand('language-julia.openFile', async (locationArg: { path: string; line: number }) => {
+            await openFile(locationArg.path, locationArg.line)
         }),
         registerCommand('language-julia.gotoFirstFrame', gotoFirstFrame),
-        registerCommand('language-julia.gotoPreviousFrame', (frameArg: { frame: Frame }) => {
-            gotoPreviousFrame(frameArg.frame)
+        registerCommand('language-julia.gotoPreviousFrame', async (frameArg: { frame: Frame }) => {
+            await gotoPreviousFrame(frameArg.frame)
         }),
-        registerCommand('language-julia.gotoNextFrame', (frameArg: { frame: Frame }) => {
-            gotoNextFrame(frameArg.frame)
+        registerCommand('language-julia.gotoNextFrame', async (frameArg: { frame: Frame }) => {
+            await gotoNextFrame(frameArg.frame)
         }),
         registerCommand('language-julia.gotoLastFrame', gotoLastFrame),
-        registerCommand('language-julia.clearStackTrace', clearStackTrace)
+        registerCommand('language-julia.clearStackTrace', async () => clearStackTrace())
     )
     setContext('julia.supportedLanguageIds', supportedLanguageIds)
 }
@@ -429,24 +429,28 @@ export async function openFile(
     column: vscode.ViewColumn | undefined = undefined,
     preserveFocus: boolean | undefined = undefined
 ) {
-    const newLine = line || 1
+    const newLine = Math.max(1, line || 1)
     const start = new vscode.Position(newLine - 1, 0)
     const end = new vscode.Position(newLine - 1, 0)
     const range = new vscode.Range(start, end)
 
-    let uri: vscode.Uri
     if (path.indexOf('Untitled') === 0) {
-        // can't open an untitled file like this:
-        // uri = vscode.Uri.parse('untitled:' + path)
-    } else {
-        uri = vscode.Uri.file(path)
+        vscode.window.showWarningMessage(`Cannot open ${path}: the file no longer exists.`)
+        return undefined
     }
-    return vscode.window.showTextDocument(uri, {
-        preserveFocus: preserveFocus,
-        preview: true,
-        selection: range,
-        viewColumn: column,
-    })
+
+    const uri = vscode.Uri.file(path)
+    try {
+        return await vscode.window.showTextDocument(uri, {
+            preserveFocus: preserveFocus,
+            preview: true,
+            selection: range,
+            viewColumn: column,
+        })
+    } catch {
+        vscode.window.showWarningMessage(`Cannot open ${path}: the file no longer exists.`)
+        return undefined
+    }
 }
 
 function gotoFirstFrame() {

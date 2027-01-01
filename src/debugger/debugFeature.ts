@@ -1,7 +1,14 @@
 import * as vscode from 'vscode'
 import * as jlpkgenv from '../jlpkgenv'
-import { ExecutableFeature } from '../executables'
-import { generatePipeName, inferJuliaNumThreads, parseVSCodeVariables, registerCommand } from '../utils'
+import { ExecutableFeature, JuliaNotFoundError } from '../executables'
+import {
+    generatePipeName,
+    getCustomEnvironmentVariables,
+    inferJuliaNumThreads,
+    onEvent,
+    parseVSCodeVariables,
+    registerCommand,
+} from '../utils'
 import { v4 as uuidv4 } from 'uuid'
 import { Subject } from 'await-notify'
 import * as net from 'net'
@@ -146,20 +153,20 @@ export class JuliaDebugFeature {
         const provider = new JuliaDebugConfigurationProvider(compiledProvider)
         const factory = new InlineDebugAdapterFactory(this.context, this, ExecutableFeature)
 
-        compiledProvider.onDidChangeTreeData(() => {
+        onEvent(compiledProvider.onDidChangeTreeData, () => {
             if (vscode.debug.activeDebugSession && vscode.debug.activeDebugSession.type === 'julia') {
                 vscode.debug.activeDebugSession.customRequest('setCompiledItems', {
                     compiledModulesOrFunctions: compiledProvider.getCompiledItems(),
                 })
             }
         })
-        compiledProvider.onDidChangeCompiledMode((mode) => {
+        onEvent(compiledProvider.onDidChangeCompiledMode, (mode) => {
             if (vscode.debug.activeDebugSession && vscode.debug.activeDebugSession.type === 'julia') {
                 vscode.debug.activeDebugSession.customRequest('setCompiledMode', { compiledMode: mode })
             }
         })
 
-        vscode.tasks.onDidStartTaskProcess((e) => {
+        onEvent(vscode.tasks.onDidStartTaskProcess, (e) => {
             if (this.taskExecutionsForLaunchedDebugSessions.has(e.execution)) {
                 this.debugSessionsThatNeedTermination.set(
                     this.taskExecutionsForLaunchedDebugSessions.get(e.execution),
@@ -244,7 +251,17 @@ export class JuliaDebugFeature {
 
                                     if (processId) {
                                         setTimeout(() => {
-                                            process.kill(processId)
+                                            try {
+                                                process.kill(processId)
+                                            } catch (err) {
+                                                if ((err as NodeJS.ErrnoException).code !== 'ESRCH') {
+                                                    // Do not let errors escape from this un-awaited timeout callback.
+                                                    console.error(
+                                                        `Failed to terminate Julia debuggee process ${processId}:`,
+                                                        err
+                                                    )
+                                                }
+                                            }
                                         }, 500)
                                     }
                                 }
@@ -300,7 +317,7 @@ export class JuliaDebugConfigurationProvider implements vscode.DebugConfiguratio
         this.compiledProvider = compiledProvider
     }
     public resolveDebugConfiguration(
-        folder: vscode.WorkspaceFolder | undefined,
+        _folder: vscode.WorkspaceFolder | undefined,
         config: vscode.DebugConfiguration
     ): vscode.ProviderResult<vscode.DebugConfiguration> {
         if (!config.request) {
@@ -374,8 +391,38 @@ class InlineDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory 
             const connectedPromise = new Subject()
             const serverListeningPromise = new Subject()
 
-            const readyServer = net.createServer(() => {
-                connectedPromise.notify()
+            // The debugger answers the ready connection with the socket it actually
+            // bound, which is not always the one proposed above: the temp directory
+            // this process was given is not always one the Julia process can create a
+            // socket in (macOS hands them different ones), and a socket path has a
+            // length limit that a deep temp directory can exceed. It picks a name of
+            // its own in that case, and this is where we find out about it.
+            let debugAdapterPipename = dap_pn
+
+            const readyServer = net.createServer((socket) => {
+                let answer = ''
+                let settled = false
+                socket.setEncoding('utf8')
+                socket.on('data', (chunk) => {
+                    answer += chunk
+                })
+                // Whichever of these arrives first ends the handshake: the debugger
+                // closes the connection right after writing the name, and a failure
+                // to read it must not leave the session waiting forever.
+                const useAnswer = () => {
+                    if (settled) {
+                        return
+                    }
+                    settled = true
+                    const name = answer.split('\n')[0].trim()
+                    if (name) {
+                        debugAdapterPipename = name
+                    }
+                    connectedPromise.notify()
+                }
+                socket.on('end', useAnswer)
+                socket.on('close', useAnswer)
+                socket.on('error', useAnswer)
             })
 
             readyServer.listen(ready_pn, () => {
@@ -384,7 +431,16 @@ class InlineDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory 
 
             await serverListeningPromise.wait()
 
-            const juliaExecutable = await this.ExecutableFeature.getExecutable()
+            let juliaExecutable
+            try {
+                juliaExecutable = await this.ExecutableFeature.getExecutable()
+            } catch (err) {
+                if (err instanceof JuliaNotFoundError) {
+                    vscode.window.showErrorMessage('Cannot start the debugger: Julia is not installed.')
+                    return undefined
+                }
+                throw err
+            }
 
             const nthreads = inferJuliaNumThreads()
             const juliaAdditionalArgs = (session.configuration.juliaAdditionalArgs || []).map((arg) =>
@@ -402,7 +458,7 @@ class InlineDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory 
                 getCrashReportingPipename(),
             ]
 
-            const env = {}
+            const env = { ...getCustomEnvironmentVariables() }
 
             if (nthreads === 'auto') {
                 jlargs.splice(1, 0, '--threads=auto')
@@ -432,7 +488,7 @@ class InlineDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory 
 
             await connectedPromise.wait()
 
-            return new vscode.DebugAdapterNamedPipeServer(dap_pn)
+            return new vscode.DebugAdapterNamedPipeServer(debugAdapterPipename)
         } else if (session.configuration.request === 'attach') {
             return new vscode.DebugAdapterNamedPipeServer(session.configuration.pipename)
         }

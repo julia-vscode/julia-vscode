@@ -65,20 +65,25 @@ export function inferJuliaNumThreads(): string | undefined {
  * Same as `vscode.commands.registerCommand`, but with added middleware.
  * Currently sends any uncaught errors in the command to crash reporting.
  */
-export function registerCommand(cmd: string, f) {
-    const fWrapped = (...args) => {
+export function registerCommand(cmd: string, f: (...args: unknown[]) => Promise<unknown>) {
+    return vscode.commands.registerCommand(cmd, wrapCrashReportingAsync(f))
+}
+
+export function wrapCrashReportingAsync(f: (...args: unknown[]) => Promise<unknown>) {
+    const fWrapped = async (...args: unknown[]) => {
         try {
-            return f(...args)
+            return await f(...args)
         } catch (err) {
             handleNewCrashReportFromException(err, 'Extension')
             throw err
         }
     }
-    return vscode.commands.registerCommand(cmd, fWrapped)
+
+    return fWrapped
 }
 
-export function wrapCrashReporting(f) {
-    const fWrapped = (...args) => {
+export function wrapCrashReporting(f: (...args: unknown[]) => unknown) {
+    const fWrapped = (...args: unknown[]) => {
         try {
             return f(...args)
         } catch (err) {
@@ -88,6 +93,39 @@ export function wrapCrashReporting(f) {
     }
 
     return fWrapped
+}
+
+/**
+ * Subscribe to a VS Code event with automatic crash reporting.
+ * Same signature as calling the event directly, but wraps the listener
+ * so that any errors (sync or async) are reported to telemetry with
+ * proper stack traces. Errors are swallowed after reporting so that
+ * VS Code's generic `_asExtensionEvent` handler never sees them,
+ * eliminating the useless "FAILED to handle event" / "ExtensionError"
+ * telemetry entries that lack stack traces.
+ */
+export function onEvent<T>(
+    event: vscode.Event<T>,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    listener: (e: T) => any,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    thisArgs?: any,
+    disposables?: vscode.Disposable[]
+): vscode.Disposable {
+    const wrapped = (...args: [T]) => {
+        try {
+            const result = listener.apply(thisArgs, args)
+            if (result && typeof result.then === 'function') {
+                result.then(undefined, (err) => {
+                    handleNewCrashReportFromException(err, 'Extension')
+                })
+            }
+            return result
+        } catch (err) {
+            handleNewCrashReportFromException(err, 'Extension')
+        }
+    }
+    return event(wrapped, undefined, disposables)
 }
 
 export function resolvePath(p: string, normalize: boolean = true) {
@@ -116,6 +154,10 @@ export function resolvePath(p: string, normalize: boolean = true) {
  *  function be replaced once this issue is resolved:
  *      https://github.com/microsoft/vscode/issues/46471
  */
+export function getCustomEnvironmentVariables(): { [key: string]: string } {
+    return vscode.workspace.getConfiguration('julia').get<{ [key: string]: string }>('environmentVariables') ?? {}
+}
+
 export function parseVSCodeVariables(p?: string) {
     if (!p) {
         return p

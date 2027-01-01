@@ -31,7 +31,7 @@
             "outFiles": [
                 "${workspaceFolder}/out/test/**/*.js"
             ],
-            "preLaunchTask": "npm: test-compile"
+            "preLaunchTask": "npm: compile-tests"
         },
         {
             "name": "Run LS",
@@ -48,10 +48,10 @@
                 "", // Old depot path,
                 "${workspaceFolder}/globalstorage", // Storage path
                 "download", // useSymserverDownloads
-                "https://www.julia-vscode.org/symbolcache", // symbolcache_upstream
+                "https://symbolcache.julialang.net", // symbolcache_upstream
                 "--detached=yes",
                 "julia",
-                "1.10.4"
+                "1.12.5"
             ]
         },
         {

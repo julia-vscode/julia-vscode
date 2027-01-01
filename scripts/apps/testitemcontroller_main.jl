@@ -1,5 +1,5 @@
-if VERSION < v"1.10.0"
-    error("VS Code test item controller only works with Julia 1.10.0 or newer")
+if VERSION < v"1.12.0"
+    error("VS Code test item controller only works with Julia 1.12.0 or newer")
 end
 
 @info "Starting test item controller on Julia $VERSION"
@@ -12,37 +12,77 @@ else
     Pkg.activate(joinpath(@__DIR__, "..", "environments", "testitemcontroller", "fallback"))
 end
 
-using Logging
-global_logger(ConsoleLogger(stderr))
+using Logging, LoggingExtras, VSCodeErrorLoggers
 
-using InteractiveUtils, Sockets
+include(joinpath(@__DIR__, "..", "precompile_failures.jl"))
 
-include("../error_handler.jl")
+# Reported instead of the raw precompile error so that the extension's
+# telemetry sink can recognise the report by name and show an actionable
+# message rather than filing a crash; same convention as `LSPrecompileFailure`
+# in `../languageserver/main.jl`.
+struct TICPrecompileFailure <: Exception
+    msg::AbstractString
+end
+
+function Base.showerror(io::IO, ex::TICPrecompileFailure)
+    print(io, ex.msg)
+end
+
+if length(Base.ARGS) != 1
+    error("Invalid number of arguments passed to Julia test item controller.")
+end
+
+global const crash_reporting_pipename = Base.ARGS[1]
+
+global_logger(TeeLogger(
+    ConsoleLogger(stderr),
+    VSCodeErrorLogger(crash_reporting_pipename, "Test Item Controller", true)
+))
 
 try
-    if length(Base.ARGS) != 1
-        error("Invalid number of arguments passed to Julia test item controller.")
-    end
-
-
     global conn_in = stdin
     global conn_out = stdout
     redirect_stdout(stderr)
     redirect_stdin()
 
-    using TestItemControllers
+    try
+        using TestItemControllers
+    catch err
+        stdlib = missing_stdlib(err)
+        if stdlib !== nothing
+            println(stderr, """\n
+            The test item controller could not be loaded because the Julia installation it runs on
+            is incomplete: the standard library $(stdlib) is missing from
+            \t$(Sys.STDLIB)
+            The test item controller always runs on juliaup's `release` channel; please reinstall
+            it with `juliaup remove release`, then `juliaup add release`.
+            """)
+            throw(JuliaInstallationIncomplete(sprint(showerror, err)))
+        elseif is_precompile_failure(err)
+            # The extension does not set JULIA_DEPOT_PATH when spawning this
+            # process, so fall back to the effective depot path.
+            depot_path = get(ENV, "JULIA_DEPOT_PATH", join(DEPOT_PATH, Sys.iswindows() ? ';' : ':'))
+            println(stderr, """\n
+            The test item controller failed to precompile.
+            Please make sure you have permissions to write to the depot path at
+            \t$(depot_path)
+            and that nothing on this machine, such as an application control policy or an
+            antivirus, is blocking the files Julia writes there.
+            """)
+            throw(TICPrecompileFailure(sprint(showerror, err)))
+        else
+            rethrow(err)
+        end
+    end
 
     controller = JSONRPCTestItemController(
         conn_in,
         conn_out,
-        (err, bt) -> global_err_handler(err, bt, Base.ARGS[1], "Test Item Controller"),
         error_handler_file = normpath(joinpath(@__DIR__, "../error_handler.jl")),
-        crash_reporting_pipename = Base.ARGS[1]
+        crash_reporting_pipename = crash_reporting_pipename
     )
-
-    # ENV["JULIA_DEBUG"] = "Main,TestItemControllers"
 
     run(controller)
 catch err
-    global_err_handler(err, catch_backtrace(), Base.ARGS[1], "Test Item Controller")
+    @error("Test item controller error", exception = (err, catch_backtrace()))
 end

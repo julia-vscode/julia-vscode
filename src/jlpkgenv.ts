@@ -1,28 +1,46 @@
 import * as fs from 'async-file'
 import * as os from 'os'
 import * as path from 'path'
-import { execFile } from 'promisify-child-process'
 import * as vscode from 'vscode'
-import * as vslc from 'vscode-languageclient/node'
-import { ExecutableFeature } from './executables'
+import { ExecutableFeature, JuliaNotFoundError } from './executables'
 import * as packagepath from './packagepath'
 import * as telemetry from './telemetry'
 import { parseVSCodeVariables, registerCommand, resolvePath } from './utils'
-import { LanguageClientFeature } from './languageClient'
-
-let g_languageClient: vslc.LanguageClient = null
+import { promisify } from 'node:util'
+import child_process from 'node:child_process'
+const execFile = promisify(child_process.execFile)
 
 let g_current_environment: vscode.StatusBarItem = null
 
 let g_path_of_current_environment: string = null
 let g_path_of_default_environment: string = null
 let g_resolved_path_of_environment: string = null
+let g_default_environment_unknown_because_julia_not_found = false
 
 let g_ExecutableFeature: ExecutableFeature = null
 
 function getEnvironmentPathConfig() {
     const section = vscode.workspace.getConfiguration('julia')
     return parseVSCodeVariables(section.get('environmentPath') ?? '')
+}
+
+function getUnknownDefaultEnvPath() {
+    if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
+        return vscode.workspace.workspaceFolders[0].uri.fsPath
+    }
+
+    return os.homedir()
+}
+
+async function updateCurrentEnvironmentStatusText() {
+    if (
+        g_default_environment_unknown_because_julia_not_found &&
+        g_path_of_current_environment === g_path_of_default_environment
+    ) {
+        g_current_environment.text = 'Julia env: [Julia not found]'
+    } else {
+        g_current_environment.text = 'Julia env: ' + (await getEnvName())
+    }
 }
 
 export async function getProjectFilePaths(envpath: string) {
@@ -40,7 +58,7 @@ export async function getProjectFilePaths(envpath: string) {
     }
 }
 
-export async function switchEnvToPath(envpath: string, notifyLS: boolean) {
+export async function switchEnvToPath(envpath: string) {
     g_path_of_current_environment = envpath
     g_resolved_path_of_environment = resolvePath(envpath)
 
@@ -53,9 +71,13 @@ export async function switchEnvToPath(envpath: string, notifyLS: boolean) {
         if (currentConfigValue !== g_path_of_current_environment) {
             section.update('environmentPath', g_path_of_current_environment, vscode.ConfigurationTarget.Workspace)
         }
+    } else if (currentConfigValue !== '' && currentConfigValue !== null) {
+        // Switching to default env: clear the setting so the LS picks up the change
+        // via workspace/didChangeConfiguration
+        section.update('environmentPath', undefined, vscode.ConfigurationTarget.Workspace)
     }
 
-    g_current_environment.text = 'Julia env: ' + (await getEnvName())
+    await updateCurrentEnvironmentStatusText()
 
     if (
         vscode.workspace.workspaceFolders !== undefined &&
@@ -70,7 +92,17 @@ export async function switchEnvToPath(envpath: string, notifyLS: boolean) {
                   vscode.workspace.workspaceFolders[0].uri.fsPath.slice(1)
                 : vscode.workspace.workspaceFolders[0].uri.fsPath
 
-        const juliaExecutable = await g_ExecutableFeature.getExecutable()
+        let juliaExecutable
+        try {
+            juliaExecutable = await g_ExecutableFeature.getExecutable()
+        } catch (err) {
+            if (err instanceof JuliaNotFoundError) {
+                // Without Julia we can't validate whether the workspace is part of the
+                // environment; the user has already been notified by `getExecutable`.
+                return
+            }
+            throw err
+        }
         const res = await execFile(
             juliaExecutable.command,
             [
@@ -116,20 +148,24 @@ export async function switchEnvToPath(envpath: string, notifyLS: boolean) {
             }
         }
     }
-
-    if (notifyLS) {
-        if (!g_languageClient) {
-            return
-        }
-        await g_languageClient.sendNotification('julia/activateenvironment', { envPath: envpath })
-    }
 }
 
 async function changeJuliaEnvironment(envPath?: string) {
-    telemetry.traceEvent('changeCurrentEnvironment')
+    try {
+        await changeJuliaEnvironmentImpl(envPath)
+    } catch (err) {
+        if (err instanceof JuliaNotFoundError) {
+            // The user was already informed by `ExecutableFeature` that Julia could not be
+            // located; nothing else to do for the env switcher.
+            return
+        }
+        throw err
+    }
+}
 
+async function changeJuliaEnvironmentImpl(envPath?: string) {
     if (envPath && envPath !== '') {
-        switchEnvToPath(envPath, true)
+        switchEnvToPath(envPath)
         return
     }
 
@@ -194,13 +230,13 @@ async function changeJuliaEnvironment(envPath?: string) {
                 const envPath = vscode.Uri.parse(envPathUri).fsPath
                 const isThisAEnv = await fs.exists(path.join(envPath, 'Project.toml'))
                 if (isThisAEnv) {
-                    switchEnvToPath(envPath, true)
+                    switchEnvToPath(envPath)
                 } else {
                     vscode.window.showErrorMessage('The selected path is not a julia environment.')
                 }
             }
         } else {
-            switchEnvToPath(resultPackage.description, true)
+            switchEnvToPath(resultPackage.description)
         }
     }
 }
@@ -224,24 +260,49 @@ async function getDefaultEnvPath() {
             }
         }
 
-        const juliaExecutable = await g_ExecutableFeature.getExecutable()
-        const res = await execFile(
-            juliaExecutable.command,
-            [
-                ...juliaExecutable.args,
-                '--startup-file=no',
-                '--history-file=no',
-                '-e',
-                'using Pkg; println(dirname(Pkg.Types.Context().env.project_file))',
-            ],
-            {
-                env: {
-                    ...process.env,
-                    JULIA_VSCODE_INTERNAL: '1',
-                },
+        let juliaExecutable
+        try {
+            juliaExecutable = await g_ExecutableFeature.getExecutable()
+        } catch (err) {
+            if (err instanceof JuliaNotFoundError) {
+                g_path_of_default_environment = getUnknownDefaultEnvPath()
+                g_default_environment_unknown_because_julia_not_found = true
+                return g_path_of_default_environment
             }
-        )
+            throw err
+        }
+        let res
+        try {
+            res = await execFile(
+                juliaExecutable.command,
+                [
+                    ...juliaExecutable.args,
+                    '--startup-file=no',
+                    '--history-file=no',
+                    '-e',
+                    'using Pkg; println(dirname(Pkg.Types.Context().env.project_file))',
+                ],
+                {
+                    env: {
+                        ...process.env,
+                        JULIA_VSCODE_INTERNAL: '1',
+                    },
+                }
+            )
+        } catch (_err) {
+            // Julia was found but the helper invocation failed — almost always
+            // a broken user environment (e.g. a stale/incompatible precompiled
+            // image: "Precompiled image ... not available with flags ..."),
+            // not an extension fault. Degrade to a best-effort default env path
+            // instead of letting the rejection surface as a crash report, and
+            // record a lightweight trace event so the failure is still visible.
+            telemetry.traceEvent('default-env-resolution-failed')
+            g_path_of_default_environment = getUnknownDefaultEnvPath()
+            g_default_environment_unknown_because_julia_not_found = false
+            return g_path_of_default_environment
+        }
         g_path_of_default_environment = res.stdout.toString().trim()
+        g_default_environment_unknown_because_julia_not_found = false
     }
     return g_path_of_default_environment
 }
@@ -278,22 +339,23 @@ export async function getAbsEnvPath() {
     return absEnvPath(resolvePath(envPath))
 }
 
+// Fully resolved absolute environment path to hand to the language server. The
+// server never resolves `julia.environmentPath` itself (it can't expand
+// `${env:...}` / `${config:...}`), so all resolution happens here. The cached
+// current environment is cleared first so config changes (including manual
+// settings.json edits) are picked up rather than read from stale state.
+export async function getResolvedEnvPathForLS() {
+    g_path_of_current_environment = null
+    return await getAbsEnvPath()
+}
+
 export async function getEnvName() {
     const envpath = resolvePath(await getEnvPath())
     return path.basename(envpath)
 }
 
-export async function activate(
-    context: vscode.ExtensionContext,
-    ExecutableFeature: ExecutableFeature,
-    languageClientFeature: LanguageClientFeature
-) {
+export async function activate(context: vscode.ExtensionContext, ExecutableFeature: ExecutableFeature) {
     g_ExecutableFeature = ExecutableFeature
-    context.subscriptions.push(
-        languageClientFeature.onDidSetLanguageClient((languageClient) => {
-            g_languageClient = languageClient
-        })
-    )
 
     context.subscriptions.push(registerCommand('language-julia.changeCurrentEnvironment', changeJuliaEnvironment))
     // Environment status bar
@@ -302,7 +364,9 @@ export async function activate(
     g_current_environment.text = 'Julia env: [loading]'
     g_current_environment.command = 'language-julia.changeCurrentEnvironment'
     context.subscriptions.push(g_current_environment)
-    await switchEnvToPath(await getEnvPath(), false) // We don't need to notify the LS here because it will start with that env already
-
+    // Show the item (with its "[loading]" text) before resolving the
+    // environment: the resolution below spawns a Julia process, and until it
+    // finished the picker was simply absent from the status bar.
     g_current_environment.show()
+    await switchEnvToPath(await getEnvPath()) // We don't need to notify the LS here because it will start with that env already
 }

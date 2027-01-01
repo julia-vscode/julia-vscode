@@ -1,13 +1,18 @@
 {
     "compilerOptions": {
-        "module": "commonjs",
-        "target": "es6",
+        "module": "node20",
+        "target": "es2022",
         "outDir": "out",
-        "lib": ["ES6", "dom"],
+        "lib": ["es2024"],
         "sourceMap": true,
         "rootDir": "src",
+        "strict": false,
         "noUnusedLocals": true,
-        "esModuleInterop": true
+        "esModuleInterop": true,
+        // @vscode/debugprotocol's .d.ts still uses `declare module` for a namespace,
+        // which TypeScript 6 rejects; the package has had no release since 2024.
+        "skipLibCheck": true,
+        "types": ["node", "mocha"]
     },
     "exclude": ["node_modules", ".vscode-test", "libs"]
 }
