@@ -1123,6 +1123,11 @@
                     "default": true,
                     "markdownDescription": "Enable highlighting of the current cell delimited by `#julia.cellDelimiters#`."
                 },
+                "julia.outline.contents.enabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "markdownDescription": "Show a `Contents` section in the Outline view with the titles of the cells delimited by `#julia.cellDelimiters#`, such as `## Title`."
+                },
                 "julia.showRuntimeDiagnostics": {
                     "type": "boolean",
                     "default": true,
