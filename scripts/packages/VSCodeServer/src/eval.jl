@@ -233,6 +233,12 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, @nospecial
 
                     errs
                 finally
+                    # Give the terminal back to the line editor before the result is
+                    # displayed. Once `repl/finisheval` is sent, Ctrl+C no longer sends
+                    # `repl/interrupt`, and with raw mode off the terminal would turn it
+                    # into SIGINT, which Julia raises in whichever task runs next, such as
+                    # one of those of the connection to the editor.
+                    restore_repl_raw_mode()
                     try
                         JSONRPC.send_notification(conn_endpoint[], "repl/finisheval", nothing)
                     catch err
@@ -281,7 +287,19 @@ function repl_runcode_request(conn, params::ReplRunCodeRequestParams, @nospecial
             end
         end
 
-        return PROGRESS_ENABLED[] ? Logging.with_logger(f, VSCodeLogger()) : f()
+        # Unlike code typed at the prompt, this code runs while the REPL line editor reads
+        # the terminal, so keep the line editor from taking the input of the code, run the
+        # code with raw mode off as at the prompt, and give the terminal back to the line
+        # editor in raw mode, again here in case the code did not run or a display turned
+        # raw mode off.
+        g = () -> hold_repl_input() do
+            try
+                f()
+            finally
+                restore_repl_raw_mode()
+            end
+        end
+        return PROGRESS_ENABLED[] ? Logging.with_logger(g, VSCodeLogger()) : g()
     end
 
     # run_with_backend wraps uncaught errors in an EvalError(Stack), so we call

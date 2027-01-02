@@ -71,6 +71,169 @@ function hideprompt(f)
     r
 end
 
+# Evaluated code runs while the REPL line editor reads the terminal at its prompt. On Julia
+# 1.12 and later, the line editor reads a keystroke only while it holds `line_modify_lock`,
+# so holding that lock keeps the input for the evaluated code.
+#
+# A task of its own holds the lock and keeps it after the evaluation until input is waiting.
+# The line editor may be waiting for the lock for a keystroke the code already consumed;
+# given the lock then, it would block on the terminal while holding it. An evaluation that
+# starts meanwhile reuses the held lock.
+#
+# The held code runs with raw mode off, as code typed at the prompt does.
+@static if VERSION >= v"1.12-"
+    mutable struct ReplInputHold
+        # The `line_modify_lock` of the line editor.
+        lock::ReentrantLock
+        # Guards the fields below.
+        cond::Threads.Condition
+        evaluating::Bool
+        # Whether the task holds `lock` yet.
+        held::Bool
+        # Set to `nothing` once the task has decided to release `lock`.
+        task::Union{Nothing,Task}
+    end
+
+    const REPL_INPUT_HOLD = Ref{Union{Nothing,ReplInputHold}}(nothing)
+
+    repl_input_lock() = isREPL() ? repl_input_lock(Base.active_repl.mistate) : nothing
+
+    # `line_modify_lock` is internal to the REPL. If a later Julia removes it or changes its
+    # type, return `nothing`, so that the evaluation runs without the hold instead of failing.
+    function repl_input_lock(mistate)
+        isdefined(mistate, :line_modify_lock) || return nothing
+        l = getfield(mistate, :line_modify_lock)
+        return l isa ReentrantLock ? l : nothing
+    end
+
+    function hold_repl_input_task(hold::ReplInputHold, term)
+        lock(hold.lock)
+        try
+            @lock hold.cond hold.held = true
+            while true
+                @lock hold.cond begin
+                    while hold.evaluating
+                        wait(hold.cond)
+                    end
+                end
+
+                # Wait for input without consuming it, so that the line editor reads it.
+                try
+                    eof(term)
+                catch
+                end
+
+                @lock hold.cond begin
+                    if !hold.evaluating
+                        hold.task = nothing
+                        return nothing
+                    end
+                end
+            end
+        finally
+            unlock(hold.lock)
+        end
+    end
+
+    """
+        hold_repl_input(f)
+
+    Call `f` while the REPL line editor is kept from reading the terminal, so that the input
+    reaches the code run by `f`, with raw mode off as for code typed at the prompt. Call
+    `restore_repl_raw_mode` as soon as the code that reads the terminal is done.
+    """
+    function hold_repl_input(f)
+        l = repl_input_lock()
+        l === nothing && return f()
+        return hold_repl_input(l, Base.active_repl.t) do
+            set_repl_raw_mode(false)
+            return f()
+        end
+    end
+
+    """
+        hold_repl_input(f, l::ReentrantLock, term)
+
+    Call `f` while `l`, the lock a line editor takes to read a keystroke from `term`, is
+    held by a task that keeps it until input from `term` is waiting after `f` returns.
+    """
+    function hold_repl_input(f, l::ReentrantLock, term)
+        hold = REPL_INPUT_HOLD[]
+        # Whether the task, kept from an earlier evaluation, still waits for the lock.
+        waiting = false
+        reused = hold !== nothing && hold.lock === l && @lock hold.cond begin
+            # The task may have decided to release the lock already, or have failed.
+            if hold.task === nothing || istaskdone(hold.task)
+                false
+            else
+                waiting = !hold.held
+                hold.evaluating = true
+            end
+        end
+        if !reused
+            hold = ReplInputHold(l, Threads.Condition(), true, false, nothing)
+            hold.task = errormonitor(@async hold_repl_input_task(hold, term))
+            REPL_INPUT_HOLD[] = hold
+        end
+
+        try
+            # The line editor holds the lock while it handles a keystroke, which takes
+            # milliseconds. If it holds the lock while blocked on the terminal instead, as
+            # after Esc, it takes the next key whatever is done here, so `f` runs without
+            # the hold, as it would without it. Evaluations that start while the task still
+            # waits for the lock do not wait again.
+            waiting || timedwait(() -> @lock(hold.cond, hold.held), 0.1; pollint = 0.005)
+            return f()
+        finally
+            @lock hold.cond begin
+                hold.evaluating = false
+                notify(hold.cond)
+            end
+        end
+    end
+else
+    # Older line editors read a keystroke without taking a lock first, so there is nothing
+    # to hold.
+    hold_repl_input(f) = f()
+end
+
+# The line editor sets the terminal to raw mode when it starts a prompt, and expects it to
+# stay so until the prompt ends. Code evaluated meanwhile can turn raw mode off:
+# `hold_repl_input` does, and so does a pager or a terminal menu when it is done. The line
+# editor would then get its input a line at a time, echoed by the terminal.
+#
+# With raw mode off, Ctrl+D ends the input, and the terminal stays at its end until that is
+# reset. The line editor resets it only when it starts a prompt, so at the prompt it would
+# find the input ended and close the REPL.
+restore_repl_raw_mode() = isREPL() ? restore_repl_raw_mode(Base.active_repl.t) : nothing
+
+function restore_repl_raw_mode(term)
+    set_repl_raw_mode(term, true)
+    # After raw mode is set, Ctrl+D no longer ends the input, so the reset holds.
+    try
+        Base.reseteof(term)
+    catch err
+        @_debug "Could not reset the end of input of the REPL terminal" exception = (err, catch_backtrace())
+    end
+    return nothing
+end
+
+# As around code typed at the prompt, bracketed paste is on only in raw mode, so that text
+# pasted into code that reads the terminal comes without the markers of the paste.
+set_repl_raw_mode(raw::Bool) = isREPL() ? set_repl_raw_mode(Base.active_repl.t, raw) : nothing
+
+function set_repl_raw_mode(term, raw::Bool)
+    try
+        T = REPL.Terminals
+        if T.raw!(term, raw) && isdefined(T, :enable_bracketed_paste)
+            raw ? T.enable_bracketed_paste(term) : T.disable_bracketed_paste(term)
+        end
+    catch err
+        @_debug "Could not set the mode of the REPL terminal" exception = (err, catch_backtrace())
+    end
+    return nothing
+end
+
 si(f) = (args...) -> ENABLE_SHELL_INTEGRATION[] ? f(args...) : ""
 
 function sanitize_shell_integration_string(cmd)
